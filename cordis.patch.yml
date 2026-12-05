@@ -1,0 +1,3 @@
+- insert:
+    - id: llm-workbuddy-model
+      name: dsh-workbuddy-model

@@ -1,0 +1,62 @@
+{
+  "name": "dsh-workbuddy-model",
+  "version": "0.1.2",
+  "description": "Use WorkBuddy account models as streaming chat models in DeepSeek Harness",
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.1.7-rc.1 <0.3.0-0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.3.0-0"
+  },
+  "dependencies": {
+    "undici": "^6.29.0"
+  },
+  "files": [
+    "index.js",
+    "workbuddy-client.js",
+    "models.js",
+    "messages.js",
+    "cordis.patch.yml",
+    "README.md",
+    "INSTALL.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "scripts/check.mjs",
+    "scripts/login.mjs",
+    "scripts/import-vault.mjs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "login": "node scripts/login.mjs",
+    "import-vault": "node scripts/import-vault.mjs"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "workbuddy",
+    "llm-adapter",
+    "plugin",
+    "streaming",
+    "agent"
+  ],
+  "author": "linker4002",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/linker4002/dsh-workbuddy-model.git"
+  },
+  "bugs": {
+    "url": "https://github.com/linker4002/dsh-workbuddy-model/issues"
+  },
+  "homepage": "https://github.com/linker4002/dsh-workbuddy-model#readme"
+}

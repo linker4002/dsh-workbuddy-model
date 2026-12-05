@@ -1,0 +1,23 @@
+# Build artifacts — never commit these.
+*.tgz
+dist/
+coverage/
+
+# Local credential material — NEVER share or commit.
+workbuddy-vault/
+*.vault.json
+.workbuddy-auth*.json
+.workbuddy-device.json
+.dsh/
+*.log
+*.tmp
+
+# Node / OS
+node_modules/
+.DS_Store
+npm-debug.log*
+yarn-error.log*
+
+# Editor scratch files
+*.swp
+*~

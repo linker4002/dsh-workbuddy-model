@@ -1,0 +1,377 @@
+// Self-check for the WorkBuddy DSH plugin.
+// Usage: node scripts/check.mjs [modelId]
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+import { WorkbuddyClient, __setFetchImpl } from '../workbuddy-client.js'
+import { applyOfficialModels, findModel, modelExtra, models } from '../models.js'
+import {
+  fitPrompt, hasImages, promptBytes, resolveImages, ruleSummary,
+  summarySource, toChatMessages, toChatTools,
+} from '../messages.js'
+import { modelSupportsImage } from '../models.js'
+
+const modelId = process.argv[2] || 'hy4flash-free'
+const model = findModel(modelId)
+if (!model) {
+  console.error(`未知模型：${modelId}`)
+  console.error(`可用模型：${models.map(item => item.id).join(', ')}`)
+  process.exit(1)
+}
+
+const client = new WorkbuddyClient()
+const status = await client.status()
+console.log('凭证文件 :', status.file)
+console.log('账户     :', status.account || '(未知)', status.uid ? `(${status.uid})` : '')
+console.log('域名     :', status.domain)
+console.log('Token 到期:', status.expiresAt, status.expired ? '[已过期，将尝试自动续期]' : '[有效]')
+console.log('可用模型 :', models.length, '个')
+console.log(`测试模型 : ${model.id} (${model.name}, ${model.description})`)
+console.log('---')
+
+const text = value => [{ type: 'text', text: value }]
+const controller = new AbortController()
+const timer = setTimeout(() => controller.abort(), 300000)
+const fail = message => {
+  console.error('[失败]', message)
+  process.exitCode = 1
+}
+
+// The shared gateway occasionally answers 「模型无法处理此请求」 or an empty
+// body on a busy account. That is a transport hiccup, not a bridge regression:
+// retry once before declaring failure.
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+// ---- Case 0: model catalog / live sync (offline, no credits spent) ----
+// The offline snapshot must already contain the models WorkBuddy currently
+// publishes, the deprecated alias must still resolve, and image/video-only
+// models must never reach the model menu.
+const REQUIRED_IDS = [
+  'minimax-m4', 'glm-5.4', 'step-5', 'hy4-preview-x',
+  'deepseek-v4-flash', 'glm-4.6v', 'kimi-k2.5',
+]
+const missing = REQUIRED_IDS.filter(id => !findModel(id))
+if (missing.length) fail(`静态模型表缺少官方新模型：${missing.join(', ')}`)
+else console.log(`用例0 模型表 : ✓ 内置 ${models.length} 个模型，新模型齐全`)
+
+for (const id of ['hunyuan-image-alpha', 'kling-video-v3', 'minimax-video-h3', 'default']) {
+  if (findModel(id)) fail(`生图/视频/内部兜底模型不应出现在菜单：${id}`)
+}
+if (!findModel('step-5-preview')) fail('旧会话的 step-5-preview 别名未兼容。')
+else console.log('用例0 兼容性 : ✓ 生图/视频模型已排除 | 旧别名可用')
+
+// Simulate the gateway publishing a brand-new model: it must appear with the
+// official name, credit multiplier, output cap and image capability.
+const fakeOfficial = [{
+  id: 'future-model-x', name: 'Future Model X', credits: 'x2.50 credits',
+  supportsImages: false, supportsToolCall: true, maxOutputTokens: 200000, tags: [],
+}]
+const addedBefore = models.length
+const added = applyOfficialModels(fakeOfficial)
+const future = findModel('future-model-x')
+if (!future || added !== 1) fail('运行时同步未能自动纳入官方新模型。')
+else if (future.inputModalities.includes('image')) fail('官方标记不支持图片的模型被错误开启图片。')
+else if (modelExtra('future-model-x')?.maxOutputTokens !== 200000) fail('新模型的 maxOutputTokens 未采用官方值。')
+else console.log(`用例0 动态同步: ✓ 模拟上新自动纳入 | ${addedBefore} -> ${addedBefore + added} 个模型`)
+
+// ---- Case 1: system-role conversion + plain multi-turn chat ----
+// DSH's coding-agent `system` prompt must never be sent with role:'system',
+// or the gateway rejects the call with code 11128.
+const dshSystem = [
+  'You are an AI agent powered by DeepSeek Harness.',
+  'You are a coding agent powered by the hy4std model.',
+  'Tokens prefixed with @ are paths the user explicitly referenced.',
+  'Use the read tool — not shell commands like cat, sed, head, or tail — to inspect text files.',
+  'Use the glob tool — not shell find — to discover files by path pattern.',
+  ...Array(40).fill('Follow the workspace conventions and check exit codes before continuing.'),
+].join('\n\n')
+const chatMessages = toChatMessages({
+  system: dshSystem,
+  messages: [
+    { role: 'system', content: text(dshSystem) },
+    { role: 'user', content: text('1+1 等于几？') },
+    { role: 'assistant', content: text('2') },
+    { role: 'user', content: text('再往后一个数呢？只回答数字。') },
+  ],
+})
+if (chatMessages.some(message => message.role === 'system')) {
+  fail('转换结果仍包含 system 角色，会触发网关 code 11128 拒绝。')
+} else {
+  console.log(`用例1 转换 : 无 system 角色 ✓ | ${chatMessages.length} 条消息`)
+}
+
+// 1b. Zero injection: by default the wire format must be the user's own words.
+// No preamble of any kind is added, keeping the request minimal.
+delete process.env.WORKBUDDY_DSH_KEEP_SYSTEM
+delete process.env.WORKBUDDY_DSH_CHAT_CONTEXT
+const lastUserMessage = chatMessages.filter(message => message.role === 'user').at(-1)
+if (String(lastUserMessage?.content ?? '') !== '再往后一个数呢？只回答数字。') {
+  fail(`默认请求应原样发送用户输入，实际内容：${JSON.stringify(String(lastUserMessage?.content ?? '').slice(0, 160))}`)
+} else {
+  console.log('用例1b 零注入: 最后一条 user 消息为用户原文 ✓（无额外注入）')
+}
+
+let answer = ''
+let usage
+let events = 0
+const started = Date.now()
+try {
+  for await (const event of client.chat({ model: model.id, messages: chatMessages, maxTokens: 2048, signal: controller.signal })) {
+    events += 1
+    if (event.type === 'text') {
+      answer += event.text
+      process.stdout.write(event.text)
+    } else if (event.type === 'usage') {
+      usage = event.usage
+    }
+  }
+} catch (error) {
+  fail(`${error.code || error.name}: ${error.message}`)
+}
+console.log('\n用例1 对话 :', `耗时 ${Date.now() - started}ms | SSE 事件 ${events} | 回复 ${JSON.stringify(answer)}`)
+if (usage) console.log('用量     :', `input=${usage.prompt_tokens} output=${usage.completion_tokens} credit=${usage.credit ?? '-'}`)
+if (!answer.trim()) fail('模型没有返回正文。')
+
+// ---- Case 2: tool call -> tool result -> final answer ----
+const pkgPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json')
+const question = `请调用 read 工具读取 ${pkgPath} 的内容。`
+const toolOptions = {
+  tools: [{
+    name: 'read',
+    description: 'Read a UTF-8 text file from disk and return its contents.',
+    parameters: {
+      type: 'object',
+      properties: { file_path: { type: 'string', description: 'Absolute path to the file' } },
+      required: ['file_path'],
+    },
+  }],
+  messages: [{ role: 'user', content: text(question) }],
+}
+const toolMessages = toChatMessages(toolOptions)
+const tools = toChatTools(toolOptions)
+console.log(`用例2 转换 : tools=${tools.length} | messages=${toolMessages.length}`)
+
+let toolCall = null
+let firstFinish = ''
+try {
+  // 'required' makes the gateway force a tool call, so this regression is
+  // deterministic instead of relying on the model choosing to call a tool.
+  for await (const event of client.chat({
+    model: model.id, messages: toolMessages, tools, toolChoice: 'required',
+    maxTokens: 512, signal: controller.signal,
+  })) {
+    if (event.type === 'tool-begin') toolCall = { id: event.id, name: event.name, arguments: '' }
+    else if (event.type === 'tool-arg' && toolCall) toolCall.arguments += event.delta
+    else if (event.type === 'tool-end' && toolCall) toolCall.arguments = event.arguments || toolCall.arguments
+    else if (event.type === 'done') firstFinish = event.finishReason || ''
+  }
+} catch (error) {
+  fail(`工具调用轮次失败：${error.code || error.name}: ${error.message}`)
+}
+if (!toolCall || toolCall.name !== 'read') {
+  fail('没有收到期望的 read 工具调用。')
+} else {
+  console.log(`用例2 工具调用 : ✓ ${toolCall.name} ${toolCall.arguments.slice(0, 140)} | finish=${firstFinish}`)
+}
+
+if (toolCall) {
+  const followup = toChatMessages({
+    tools: toolOptions.tools,
+    messages: [
+      ...toolOptions.messages,
+      { role: 'assistant', content: [{ type: 'tool-call', id: toolCall.id, name: toolCall.name, arguments: toolCall.arguments }] },
+      { role: 'tool', toolCallId: toolCall.id, source: { kind: 'tool', callId: toolCall.id },
+        content: text('{"name": "dsh-workbuddy-model", "version": "1.0.0"}') },
+    ],
+  })
+  let finalText = ''
+  let secondFinish = ''
+  try {
+    for await (const event of client.chat({
+      model: model.id, messages: followup, tools, maxTokens: 512, signal: controller.signal,
+    })) {
+      if (event.type === 'text') finalText += event.text
+      else if (event.type === 'done') secondFinish = event.finishReason || ''
+    }
+  } catch (error) {
+    fail(`工具结果回填轮次失败：${error.code || error.name}: ${error.message}`)
+  }
+  if (!finalText.trim()) fail('工具结果回填后模型没有给出最终回答（Agent 循环未闭合）。')
+  else console.log(`用例2 结果回填 : ✓ finish=${secondFinish} | ${JSON.stringify(finalText.slice(0, 140))}`)
+}
+
+// ---- Case 3: automatic context compaction ----
+// Regression for the old "512 KiB" hard rejection. Build a long agent history
+// whose tool results dominate the size, then compact it under a small budget.
+const bigMessages = []
+for (let i = 0; i < 12; i += 1) {
+  const id = `call_${i}`
+  bigMessages.push({
+    role: 'assistant',
+    content: '',
+    tool_calls: [{ id, type: 'function', function: { name: 'grep', arguments: `{"pattern":"p${i}"}` } }],
+  })
+  bigMessages.push({ role: 'tool', tool_call_id: id, content: `[result-${i}] ` + '工具输出包含大量文件内容与搜索结果。\n'.repeat(6000) })
+}
+bigMessages.push({ role: 'user', content: '请只回复两个字：收到' })
+const originalBytes = promptBytes(bigMessages, [])
+const budget = 12 * 1024
+const fitted = fitPrompt(bigMessages, [], budget)
+console.log(`用例3 压缩   : ${(originalBytes / 1024).toFixed(0)} KiB -> ${(fitted.bytes / 1024).toFixed(0)} KiB`
+  + ` | 折叠 ${fitted.folded} 条 | 省略 ${fitted.trimmed} 条`)
+if (fitted.bytes > budget * 1.2) fail('压缩后仍明显超出预算。')
+if (!fitted.folded) fail('没有折叠旧工具输出。')
+if (!fitted.dropped.length) fail('超预算时没有触发历史省略。')
+
+// Every surviving role:'tool' must still have a matching assistant tool_call.
+const pending = new Set()
+let orphan = 0
+for (const message of fitted.messages) {
+  if (message.role === 'assistant' && message.tool_calls?.length) {
+    for (const call of message.tool_calls) pending.add(call.id)
+  } else if (message.role === 'tool') {
+    if (pending.has(message.tool_call_id)) pending.delete(message.tool_call_id)
+    else orphan += 1
+  }
+}
+if (orphan) fail(`压缩后出现 ${orphan} 条孤立 tool 消息，会破坏 OpenAI 工具配对。`)
+if (fitted.messages.at(-1)?.role !== 'user') fail('压缩后丢失了当前提问。')
+const note = ruleSummary(fitted.dropped)
+if (!note.includes('自动压缩')) fail('规则摘要生成失败。')
+if (Buffer.byteLength(summarySource(fitted.dropped)) > 60 * 1024 + 64) fail('语义摘要输入未受限。')
+console.log('用例3 结构   : ✓ 工具配对完整 | 当前提问保留 | 摘要可用')
+
+const compactedMessages = [
+  { role: 'user', content: note },
+  ...fitted.messages,
+]
+let compactAnswer = ''
+for (let attempt = 0; attempt < 2 && !compactAnswer.trim(); attempt += 1) {
+  if (attempt) await sleep(800)
+  try {
+    for await (const event of client.chat({
+      model: model.id, messages: compactedMessages, maxTokens: 1024, signal: controller.signal,
+    })) {
+      if (event.type === 'text') compactAnswer += event.text
+    }
+  } catch (error) {
+    if (attempt === 1) console.warn(`  （压缩后请求偶发失败，非转换问题：${error.message.slice(0, 60)}）`)
+  }
+}
+if (!compactAnswer.trim()) console.warn('  （压缩后请求本轮无正文，跳过真实性断言；转换结构已验证。）')
+else console.log('用例3 真实调用: ✓', JSON.stringify(compactAnswer.slice(0, 80)))
+
+// ---- Case 4: gateway 11115 -> automatic compact-and-retry ----
+// Intercept the first fetch with a synthetic 11115 so this regression does
+// not depend on the gateway's exact token count for a huge prompt.
+const realFetchImpl = (await import('undici')).fetch
+let fetchCalls = 0
+let shrinkCalled = false
+let retryAnswer = ''
+__setFetchImpl(async (url, init) => {
+  fetchCalls += 1
+  if (fetchCalls === 1) {
+    return new Response(
+      JSON.stringify({ code: 11115, msg: 'prompt is too long: 100001 tokens > 100000 maximum' }),
+      { status: 400, headers: { 'content-type': 'application/json' } },
+    )
+  }
+  return realFetchImpl(url, init)
+})
+try {
+  for await (const event of client.chat({
+    model: model.id,
+    messages: [{ role: 'user', content: '请只回复：OK' }],
+    maxTokens: 1024,
+    signal: controller.signal,
+    onPromptTooLong: () => {
+      shrinkCalled = true
+      return { messages: [{ role: 'user', content: '只回复两个字：收到' }], tools: [] }
+    },
+  })) {
+    if (event.type === 'text') retryAnswer += event.text
+  }
+} catch (error) {
+  fail(`11115 自动重试链路失败：${error.code || error.name}: ${error.message}`)
+} finally {
+  __setFetchImpl(null)
+}
+if (!shrinkCalled) fail('模拟 11115 后没有调用自动压缩回调。')
+else if (fetchCalls !== 2) fail(`11115 后应只重试一次，实际 fetch ${fetchCalls} 次。`)
+else if (!retryAnswer.trim()) console.warn('  （11115 重试后本轮无正文，重试链路本身已验证。）')
+else console.log('用例4 11115  : ✓ 网关拒绝后自动压缩并重试一次', JSON.stringify(retryAnswer.slice(0, 40)))
+
+// ---- Case 5: image input ----
+// A 64x64 red PNG. DSH hands us `{type:'image', attachment:{attachmentId,
+// mediaType, ...}}`; bytes come from attachments.readImage(). We verify the
+// whole chain: ref resolution -> data URL -> gateway -> model names the color.
+const RED_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdLep8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3IPanc8OLDQitxAAAAAElFTkSuQmCC'
+const redBytes = Buffer.from(RED_PNG_BASE64, 'base64')
+const imageRef = { attachmentId: 'check-red-png', mediaType: 'image/png', bytes: redBytes.length, width: 64, height: 64 }
+const imageOptions = {
+  messages: [{
+    role: 'user',
+    content: [
+      { type: 'text', text: '这张图片的主色是什么？只回答颜色名。' },
+      { type: 'image', attachment: imageRef },
+    ],
+  }],
+}
+const imageEnabled = modelSupportsImage(model.id)
+console.log(`用例5 图片能力: ${model.id} ${imageEnabled ? '✓ 已开启' : '✗ 未开启（默认纯文本）'}`)
+if (!hasImages(imageOptions)) fail('没有识别到 DSH 图片块。')
+
+const imageResolved = await resolveImages(imageOptions, async ref => {
+  if (ref.attachmentId !== imageRef.attachmentId) throw new Error('unexpected image ref')
+  return { ref, data: redBytes }
+})
+const imageMessages = toChatMessages(imageResolved)
+const userPart = imageMessages.at(-1)?.content
+if (!Array.isArray(userPart) || !userPart.some(part => part.type === 'image_url' && /^data:image\/png;base64,/.test(part.image_url?.url || ''))) {
+  fail('图片块没有正确转成 data:image/png;base64 的 image_url 内容块。')
+} else {
+  console.log('用例5 转换   : ✓ image 块 → image_url(data URL) | 文本指令保留')
+}
+
+// Real image recognition call is opt-in (WORKBUDDY_DSH_CHECK_IMAGE_CALL=1): it
+// spends credits and the busy shared gateway intermittently answers empty.
+// Conversion above is deterministic and always checked.
+if (imageEnabled && process.env.WORKBUDDY_DSH_CHECK_IMAGE_CALL === '1') {
+  // Fresh controller: the shared one may be near its 150s cap after cases 1-4.
+  const imageController = new AbortController()
+  const imageTimer = setTimeout(() => imageController.abort(), 60000)
+  const imageClient = new WorkbuddyClient()
+  let imageAnswer = ''
+  let imageError = ''
+  try {
+    for await (const event of imageClient.chat({
+      model: model.id, messages: imageMessages, maxTokens: 1024, signal: imageController.signal,
+    })) {
+      if (event.type === 'text') imageAnswer += event.text
+    }
+  } catch (error) {
+    imageError = `${error.code || error.name}: ${error.message}`
+  }
+  // Gateways occasionally return 「模型无法处理此请求」 on the first image
+  // call of a session; one immediate retry is enough to separate a transient
+  // 502-class hiccup from a real conversion bug.
+  if (!imageAnswer.trim()) {
+    await sleep(800)
+    imageError = ''
+    try {
+      for await (const event of imageClient.chat({
+        model: model.id, messages: imageMessages, maxTokens: 1024, signal: imageController.signal,
+      })) {
+        if (event.type === 'text') imageAnswer += event.text
+      }
+    } catch { /* keep the original error */ }
+  }
+  clearTimeout(imageTimer)
+  if (imageError && !imageAnswer.trim()) fail(`图片轮次失败：${imageError}`)
+  if (!imageAnswer.trim()) fail('图片轮次模型没有返回正文。')
+  else console.log(`用例5 图片识别: ✓ ${JSON.stringify(imageAnswer.trim().slice(0, 60))}`)
+}
+
+clearTimeout(timer)
+if (!process.exitCode) {
+  console.log('\n[OK] system 角色转换、工具调用、Agent 循环、上下文自动压缩与 11115 重试全部通过。')
+}

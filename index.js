@@ -1,0 +1,330 @@
+import { LlmAdapter, LlmError, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
+import { WorkbuddyClient, WorkbuddyError } from './workbuddy-client.js'
+import {
+  applyOfficialModels, catalogSize, contextWindow, findModel, modelExtra,
+  models, providerId,
+} from './models.js'
+
+// The gateway publishes new account models without any plugin release. Pull
+// its catalog once per process (30 min TTL) and merge it into the built-in
+// snapshot. Any failure is silent: the offline snapshot always works.
+// Set WORKBUDDY_DSH_STATIC_MODELS=1 to disable network sync entirely.
+const MODEL_SYNC_TTL_MS = 30 * 60 * 1000
+let modelSync = null // { promise, at }
+
+function syncOfficialModels(client) {
+  if (process.env.WORKBUDDY_DSH_STATIC_MODELS === '1') return Promise.resolve()
+  const now = Date.now()
+  // Reuse an in-flight or recent successful sync. A failed sync clears the
+  // entry so the next call retries immediately.
+  if (modelSync && now - modelSync.at < MODEL_SYNC_TTL_MS) return modelSync.promise
+
+  const entry = { at: now, promise: null }
+  entry.promise = client.fetchOfficialModels()
+    .then(list => {
+      const added = applyOfficialModels(list)
+      console.warn(
+        `[workbuddy] 官方模型清单已同步：${catalogSize()} 个可用模型`
+        + (added > 0 ? `（新增 ${added} 个）` : '')
+        + '。',
+      )
+    })
+    .catch(error => {
+      if (modelSync === entry) modelSync = null
+      console.warn(`[workbuddy] 官方模型清单同步失败，使用内置清单：${error?.message || error}`)
+    })
+  modelSync = entry
+  return entry.promise
+}
+import {
+  fitPrompt, lastUserText, promptBudget, promptBytes, resolveImages,
+  ruleSummary, summarySource, toChatMessages, toChatTools,
+} from './messages.js'
+
+function toLlmError(error) {
+  if (error instanceof WorkbuddyError) {
+    const code = ['AUTH', 'QUOTA', 'RATE_LIMIT', 'SERVER', 'ABORTED', 'INVALID_REQUEST', 'INVALID_RESPONSE']
+      .includes(error.code) ? error.code : 'INVALID_RESPONSE'
+    return new LlmError(error.message, code, { cause: error })
+  }
+  return new LlmError('调用 WorkBuddy 模型时发生未知错误。', 'INVALID_RESPONSE', { cause: error })
+}
+
+async function* singleText(text) {
+  yield { type: 'block-start', index: 0, blockType: 'text' }
+  yield { type: 'text-delta', index: 0, text }
+  yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+  yield { type: 'finish', reason: { kind: 'stop' } }
+}
+
+const SUMMARY_PROMPT = [
+  '请把下面这段较早的对话压缩成一份简短的交接笔记，用中文写，控制在 400 字以内。',
+  '保留：读取或修改过的文件路径、执行过的命令／工具、关键结论、已做的决定，以及尚未完成的事项。',
+  '不要粘贴原始工具输出，只输出笔记正文，不要加任何开场白。',
+  '',
+  '--- 较早的对话（已截断） ---',
+].join('\n')
+
+/**
+ * Semantic compaction of dropped history. Uses the free model so it costs no
+ * credits. Any failure falls back to the rule-based summary in the caller.
+ */
+async function summarizeDropped(client, dropped, signal) {
+  const model = process.env.WORKBUDDY_DSH_SUMMARY_MODEL || 'hy4flash-free'
+  const prompt = `${SUMMARY_PROMPT}\n${summarySource(dropped)}`
+  let text = ''
+  for await (const event of client.chat({
+    model,
+    messages: [{ role: 'user', content: prompt }],
+    tools: [],
+    maxTokens: 512,
+    signal,
+  })) {
+    if (event.type === 'text') text += event.text
+  }
+  return text.trim().slice(0, 2000)
+}
+
+class WorkbuddyAdapter extends LlmAdapter {
+  constructor(client, lifetime, readImage) {
+    super()
+    this.client = client
+    this.lifetime = lifetime
+    this.readImage = readImage
+  }
+
+  providerInfo(provider) {
+    return { id: provider, name: 'WorkBuddy' }
+  }
+
+  // Never retry automatically: each retry would bill the WorkBuddy account again.
+  providerRetryPolicy() {
+    return resolveRetryPolicy({ mode: 'normal', maxRetries: 0 }, providerId)
+  }
+
+  async listModels() {
+    await syncOfficialModels(this.client)
+    return models
+  }
+
+  async resolveModel(provider, id) {
+    const model = findModel(id)
+    if (provider !== providerId || !model) {
+      throw new LlmError('请在模型菜单中选择 WorkBuddy 账户模型。', 'UNKNOWN_MODEL')
+    }
+    // LlmResolvedModelInfo.context drives DSH's token meter and context
+    // occupancy. Advertise the 960K window so long sessions are not treated
+    // as overflowing by the host.
+    return { ...model, context: { contextWindow: contextWindow() } }
+  }
+
+  async *stream(options) {
+    const model = findModel(options.model)
+    if (!model) throw new LlmError('未找到所选的 WorkBuddy 模型。', 'UNKNOWN_MODEL')
+
+    // Session titles are generated locally so they do not consume credits.
+    if (options.purpose === 'session-title') {
+      const line = lastUserText(options).split(/\r?\n/, 1)[0] || 'WorkBuddy 对话'
+      yield* singleText(Array.from(line).slice(0, 20).join(''))
+      return
+    }
+
+    // Resolve DSH attachment refs into inline data URLs before conversion.
+    // A text-only model never gets here with images: DSH blocks the paste.
+    const resolvedOptions = this.readImage
+      ? await resolveImages(options, this.readImage)
+      : options
+    const messages = toChatMessages(resolvedOptions)
+    const tools = toChatTools(resolvedOptions)
+    if (!messages.some(message => message.role === 'user')) {
+      throw new LlmError('请在 DSH 会话中输入要发送给 WorkBuddy 的文本。', 'UNSUPPORTED_CONTENT')
+    }
+
+    const signal = AbortSignal.any([
+      this.lifetime,
+      ...(options.signal ? [options.signal] : []),
+    ])
+
+    // The old 512 KiB hard cap was an arbitrary local guard: the gateway
+    // accepts bodies up to at least 2 MiB and its real ceiling is the model's
+    // ~100000-token context (code 11115). Long agent sessions are normal, so
+    // compact automatically instead of rejecting the turn.
+    const budget = promptBudget()
+    const fitted = fitPrompt(messages, tools, budget)
+    let chatMessages = fitted.messages
+    const chatTools = fitted.tools
+
+    if (fitted.folded || fitted.trimmed) {
+      console.warn(
+        `[workbuddy] 上下文自动压缩：折叠 ${fitted.folded} 条工具输出，`
+        + `省略 ${fitted.trimmed} 条较早消息；${(promptBytes(messages, tools) / 1024).toFixed(0)} KiB -> `
+        + `${(fitted.bytes / 1024).toFixed(0)} KiB（预算 ${(budget / 1024).toFixed(0)} KiB）。`,
+      )
+    }
+
+    if (fitted.dropped.length) {
+      let note = ''
+      if (process.env.WORKBUDDY_DSH_NO_SUMMARY !== '1') {
+        try {
+          note = await summarizeDropped(this.client, fitted.dropped, signal)
+        } catch (error) {
+          console.warn(`[workbuddy] 语义压缩失败，改用规则摘要：${error?.message || error}`)
+        }
+      }
+      if (!note) note = ruleSummary(fitted.dropped)
+      chatMessages = [
+        { role: 'user', content: note },
+        ...chatMessages,
+      ]
+    }
+
+    const configuredMax = options.maxTokens ?? 8192
+    const ceiling = Math.min(modelExtra(model.id)?.maxOutputTokens ?? 32768, 32768)
+    const maxTokens = Math.max(1024, Math.min(configuredMax, ceiling))
+
+    // DSH assigns one index per content block. Text stays streaming; tool-call
+    // blocks are opened after the text block closes so indexes stay ordered.
+    let nextIndex = 0
+    let textIndex = null
+    let currentText = ''
+    let totalText = ''
+    let toolCallCount = 0
+    let usage
+    let finishReason
+    const openTools = new Map()
+
+    try {
+      for await (const event of this.client.chat({
+        model: model.id,
+        messages: chatMessages,
+        tools: chatTools,
+        maxTokens,
+        signal,
+        onPromptTooLong: () => {
+          // 11115 is rejected before prefill and is not billed, so one retry
+          // with a tighter budget is safe (no duplicate credit charge).
+          const half = Math.max(32 * 1024, Math.floor(fitted.bytes / 2))
+          const shrunk = fitPrompt(chatMessages, chatTools, half)
+          const retryMessages = shrunk.dropped.length
+            ? [
+                { role: 'user', content: ruleSummary(shrunk.dropped) },
+                ...shrunk.messages,
+              ]
+            : shrunk.messages
+          console.warn(
+            `[workbuddy] 网关返回 11115（上下文超过 10 万 token），自动压缩到 `
+            + `${(shrunk.bytes / 1024).toFixed(0)} KiB 后重试一次。`,
+          )
+          return { ...shrunk, messages: retryMessages }
+        },
+      })) {
+        if (event.type === 'text') {
+          if (textIndex === null) {
+            textIndex = nextIndex++
+            currentText = ''
+            yield { type: 'block-start', index: textIndex, blockType: 'text' }
+          }
+          currentText += event.text
+          totalText += event.text
+          yield { type: 'text-delta', index: textIndex, text: event.text }
+        } else if (event.type === 'tool-begin') {
+          if (textIndex !== null) {
+            yield { type: 'block-end', index: textIndex, block: { type: 'text', text: currentText } }
+            textIndex = null
+            currentText = ''
+          }
+          const outIndex = nextIndex++
+          openTools.set(event.index, { outIndex, id: event.id, name: event.name, arguments: '' })
+          yield { type: 'block-start', index: outIndex, blockType: 'tool-call' }
+          yield { type: 'tool-call-delta', index: outIndex, id: event.id, name: event.name, argumentsDelta: '' }
+        } else if (event.type === 'tool-arg') {
+          const block = openTools.get(event.index)
+          if (!block) continue
+          block.arguments += event.delta
+          yield { type: 'tool-call-delta', index: block.outIndex, id: block.id, argumentsDelta: event.delta }
+        } else if (event.type === 'tool-end') {
+          const block = openTools.get(event.index)
+          if (!block) continue
+          toolCallCount += 1
+          yield {
+            type: 'block-end',
+            index: block.outIndex,
+            block: {
+              type: 'tool-call',
+              id: block.id,
+              name: block.name,
+              arguments: block.arguments || '{}',
+            },
+          }
+          openTools.delete(event.index)
+        } else if (event.type === 'usage') {
+          usage = event.usage
+        } else if (event.type === 'done') {
+          finishReason = event.finishReason
+        }
+        // `reasoning` deltas are dropped: long thinking traces would flood the transcript.
+      }
+    } catch (error) {
+      throw toLlmError(error)
+    }
+
+    if (textIndex !== null) {
+      yield { type: 'block-end', index: textIndex, block: { type: 'text', text: currentText } }
+    }
+    for (const block of openTools.values()) {
+      toolCallCount += 1
+      yield {
+        type: 'block-end',
+        index: block.outIndex,
+        block: { type: 'tool-call', id: block.id, name: block.name, arguments: block.arguments || '{}' },
+      }
+    }
+
+    if (!totalText.trim() && toolCallCount === 0) {
+      const hint = '（本轮 WorkBuddy 模型只返回了思考内容，没有生成正文。请重试，或换用非思考模型。）'
+      const index = nextIndex++
+      yield { type: 'block-start', index, blockType: 'text' }
+      yield { type: 'text-delta', index, text: hint }
+      yield { type: 'block-end', index, block: { type: 'text', text: hint } }
+    }
+
+    if (usage && (usage.prompt_tokens || usage.completion_tokens)) {
+      const reported = {
+        inputTokens: Number(usage.prompt_tokens) || 0,
+        outputTokens: Number(usage.completion_tokens) || 0,
+      }
+      if (Number(usage.total_tokens)) reported.totalTokens = Number(usage.total_tokens)
+      const reasoningTokens = Number(usage.completion_tokens_details?.reasoning_tokens)
+      if (reasoningTokens) reported.reasoningTokens = reasoningTokens
+      yield { type: 'usage', usage: reported }
+    }
+    const kind = toolCallCount ? 'tool-calls' : (finishReason === 'length' ? 'max-tokens' : 'stop')
+    yield { type: 'finish', reason: { kind } }
+  }
+}
+
+export const name = 'llm-workbuddy-model'
+export const inject = ['llm']
+
+export function apply(ctx) {
+  const lifetime = new AbortController()
+  ctx.on('dispose', () => lifetime.abort())
+
+  // Image bytes live in DSH's durable attachment store, keyed by the ref
+  // carried in each image block. Resolve lazily at request time: the service
+  // may mount after this bundle is applied.
+  const readImage = async ref => {
+    const attachments = ctx.get('attachments')
+    if (!attachments?.readImage) return null
+    const stored = await attachments.readImage(ref)
+    return { ref: stored?.ref || ref, data: stored?.data }
+  }
+
+  const client = new WorkbuddyClient()
+  ctx.llm.registerAdapter([providerId], new WorkbuddyAdapter(
+    client, lifetime.signal, readImage,
+  ))
+  // Warm the catalog in the background. Never blocks startup; listModels()
+  // also awaits it, so the model menu is live on first open.
+  void syncOfficialModels(client)
+}
