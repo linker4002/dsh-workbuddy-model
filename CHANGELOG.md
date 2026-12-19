@@ -6,7 +6,7 @@
 
 - **厂商分列布局**：国内版与国际版改为两个独立 provider（`workbuddy-account` → `WorkBuddy`、`workbuddy-ai` → `WorkBuddy AI`），模型 id 改为裸 id；新增 `client.js` 仅注入布局样式，把模型菜单的厂商分组排成左右并列的列，每列模型纵向排列、独立滚动。
 - **旧会话兼容**：v0.2.x 保存的 `provider=workbuddy-account, model=id@intl` 选择仍可解析并路由到国际版账号。
-- **不可用模型标注**：灰色 badge 同时显示门槛标签与实际倍率（如 `Pro Only · x4.34`），模型名不再拼接「国际版」或不可用后缀。
+- **不可用模型标注**：灰色 badge 同时显示门槛标签与实际倍率（如 `Pro Only · x4.34`），模型名不再拼接「国际版」或不可用后缀。门槛判断只在实际发送时拒绝，`resolveModel()` 仍对所有已列出模型返回元数据，避免 DSH 构建目录时丢失整个厂商分组。
 - **同步修正**：国际版在线清单只复用本区域的离线名称，不再沿用国内版名称；`package.json` 增加 `exports`/`dsh.client` 声明。
 
 ## 0.2.1 (2026-12-19)

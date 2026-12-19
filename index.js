@@ -126,14 +126,10 @@ class WorkbuddyAdapter extends LlmAdapter {
     if (!ref || !model) {
       throw new LlmError('请在模型菜单中选择 WorkBuddy 模型。', 'UNKNOWN_MODEL')
     }
-    // Gated models (e.g. Pro Only) are shown greyed-out in the menu but cannot
-    // be used with the current account. Fail early with a clear message.
-    if (isModelGated(ref.id, ref.provider)) {
-      throw new LlmError(
-        `${model.name} 当前账号不可用（需升级）。请在模型菜单选择其它模型。`,
-        'UNKNOWN_MODEL',
-      )
-    }
+    // Gated models (e.g. Pro Only) must still resolve here: DSH builds the
+    // model catalog by resolving every advertised model, and a throw would
+    // drop the whole provider group from the menu. They stay greyed-out via
+    // their quiet badge and `stream()` rejects them before any request.
     // LlmResolvedModelInfo.context drives DSH's token meter and context
     // occupancy. Advertise the 960K window so long sessions are not treated
     // as overflowing by the host. The exact request identity must be echoed
