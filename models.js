@@ -9,21 +9,59 @@
 // fallback. At runtime `applyOfficialModels()` merges the live catalog so
 // newly released models show up in DSH without a plugin update.
 
+// Both accounts are separate DSH providers so the selector can show them as
+// side-by-side columns: CN is "WorkBuddy", international is "WorkBuddy AI".
 export const providerId = 'workbuddy-account'
+export const intlProviderId = 'workbuddy-ai'
+export const providerIds = [providerId, intlProviderId]
 
 export const REGION_CN = 'cn'
 export const REGION_INTL = 'intl'
 
-// Model ids are namespaced by account region so both catalogs can coexist in
-// one DSH menu. CN models keep their bare id; intl models get an @intl suffix.
+export function providerForRegion(region) {
+  return region === REGION_INTL ? intlProviderId : providerId
+}
+export function regionForProvider(provider) {
+  if (provider === intlProviderId) return REGION_INTL
+  if (provider === providerId) return REGION_CN
+  return null
+}
+export function providerName(provider) {
+  return provider === intlProviderId ? 'WorkBuddy AI' : 'WorkBuddy'
+}
+
+// Legacy encoding from v0.2.x: international models were `id@intl` under the
+// CN provider. New selections use the separate `workbuddy-ai` provider with
+// bare ids, but resolveModel/stream still normalize the old form so saved
+// sessions keep working.
 export const INTL_SUFFIX = '@intl'
-export function modelId(id, region) {
-  return region === REGION_INTL ? `${id}${INTL_SUFFIX}` : id
+export function modelId(id) {
+  return String(id || '')
 }
 export function splitModelId(id) {
   const str = String(id || '')
   if (str.endsWith(INTL_SUFFIX)) return { id: str.slice(0, -INTL_SUFFIX.length), region: REGION_INTL }
   return { id: str, region: REGION_CN }
+}
+
+// Canonical provider route for a (provider, model id) pair.
+export function resolveModelRef(provider, id) {
+  const str = String(id || '')
+  if (provider === intlProviderId) {
+    return { provider: intlProviderId, id: splitModelId(str).id, region: REGION_INTL }
+  }
+  if (provider === providerId) {
+    const legacy = splitModelId(str)
+    if (legacy.region === REGION_INTL) {
+      return { provider: intlProviderId, id: legacy.id, region: REGION_INTL }
+    }
+    return { provider: providerId, id: str, region: REGION_CN }
+  }
+  return undefined
+}
+
+function routeKey(provider, id) {
+  return `${provider}\u0000${id}`
 }
 
 // Models that generate images/video instead of chat text. The gateway lists
@@ -106,21 +144,23 @@ function envIds(name) {
 // populated only when a live intl catalog is synced.
 const regionCatalogs = new Map([[REGION_CN, catalog]])
 
-function entryOf(id) {
-  const { id: bare, region } = splitModelId(id)
-  return (regionCatalogs.get(region) || []).find(entry => entry.id === bare)
+function entryOf(provider, id) {
+  const region = regionForProvider(provider)
+  if (!region) return undefined
+  return (regionCatalogs.get(region) || []).find(entry => entry.id === id)
 }
 
-function visionOf(id) {
+function visionOf(id, provider = providerId) {
   const off = envIds('WORKBUDDY_DSH_NO_IMAGE_MODELS')
   if (off && (off.has('*') || off.has(id))) return false
   const on = envIds('WORKBUDDY_DSH_IMAGE_MODELS')
   if (on && (on.has('*') || on.has(id))) return true
-  return Boolean(entryOf(id)?.vision)
+  const ref = resolveModelRef(provider, id)
+  return Boolean(ref && entryOf(ref.provider, ref.id)?.vision)
 }
 
-export function modelSupportsImage(id) {
-  return visionOf(id)
+export function modelSupportsImage(id, provider = providerId) {
+  return visionOf(id, provider)
 }
 
 // Context window advertised to DSH (tokens). Override with
@@ -134,35 +174,35 @@ export function contextWindow() {
 // Build a selector badge from the model's credit multiplier and gate state.
 // DSH 0.3.0 renders LlmModelInfo.badge beside the model name; putting the
 // consumption rate here surfaces it in the model menu instead of burying it
-// in the description. Gated models stay visible but get a warning tone.
+// in the description. Gated models stay visible but get a muted ('quiet')
+// tone, and still carry their rate so users can compare upgrade options.
 function badgeFor(entry) {
   const rate = entry.credits ? entry.credits.replace(/^x/i, '') : ''
-  const gated = Boolean(entry.gated)
-  if (gated) {
-    // 'quiet' renders as muted grey text in DSH's Tag component. The model
-    // stays in the menu (so users can see it) but reads as unavailable.
-    return { text: '当前账号不可用', tone: 'quiet' }
+  const rateText = rate ? `x${rate}` : ''
+  if (entry.gated) {
+    const label = entry.gateLabel || '当前账号不可用'
+    return { text: rateText ? `${label} · ${rateText}` : label, tone: 'quiet' }
   }
-  if (rate) return { text: `x${rate}`, tone: 'neutral' }
+  if (rateText) return { text: rateText, tone: 'neutral' }
   return undefined
 }
 
 function buildModels() {
   const out = []
   for (const [region, entries] of regionCatalogs) {
+    const provider = providerForRegion(region)
+    const account = providerName(provider)
     for (const entry of entries) {
-      const fullId = modelId(entry.id, region)
-      const label = region === REGION_INTL ? ' · 国际版' : ''
-      const gateMark = entry.gated ? `（${entry.gateLabel || '当前账号不可用'}）` : ''
       const badge = badgeFor(entry)
+      const gateNote = entry.gated ? ` · ${entry.gateLabel || '需升级'} · 当前账号不可用` : ''
       out.push({
-        provider: providerId,
-        id: fullId,
-        name: `${entry.name}${label}${gateMark}`,
+        provider,
+        id: entry.id,
+        name: entry.name,
         description: entry.credits
-          ? `WorkBuddy${label} · ${entry.credits}${gateMark}`
-          : `WorkBuddy${label}${gateMark}`,
-        inputModalities: visionOf(fullId) ? ['text', 'image'] : ['text'],
+          ? `${account} · ${entry.credits}${gateNote}`
+          : `${account}${gateNote}`,
+        inputModalities: visionOf(entry.id, provider) ? ['text', 'image'] : ['text'],
         ...(badge ? { badge } : {}),
       })
     }
@@ -171,39 +211,72 @@ function buildModels() {
 }
 
 export let models = buildModels()
-let byId = new Map(models.map(model => [model.id, model]))
+let byRoute = new Map()
 let extras = new Map()
-function rebuildExtras() {
+
+function rebuildIndexes() {
+  byRoute = new Map(models.map(model => [routeKey(model.provider, model.id), model]))
   extras = new Map()
   for (const [region, entries] of regionCatalogs) {
+    const provider = providerForRegion(region)
     for (const entry of entries) {
-      extras.set(modelId(entry.id, region), {
+      extras.set(routeKey(provider, entry.id), {
         credits: entry.credits,
         maxOutputTokens: entry.maxOutputTokens,
         region,
+        provider,
+        gated: Boolean(entry.gated),
+        gateLabel: entry.gateLabel,
       })
     }
   }
 }
-rebuildExtras()
+rebuildIndexes()
+
 // Deprecated ids the gateway still accepts (e.g. step-5-preview -> step-5).
-const aliases = new Map([['step-5-preview', 'step-5']])
+const aliases = new Map([[routeKey(providerId, 'step-5-preview'), 'step-5']])
 
-function canonicalId(id) {
-  return byId.has(id) ? id : (aliases.get(id) || id)
+function routeOf(provider, id) {
+  const ref = resolveModelRef(provider, id)
+  return ref ? { provider: ref.provider, id: ref.id } : undefined
 }
 
-export function findModel(id) {
-  return byId.get(canonicalId(id))
+function lookupModel(provider, id) {
+  const route = routeOf(provider, id)
+  if (!route) return undefined
+  const key = routeKey(route.provider, route.id)
+  if (byRoute.has(key)) return byRoute.get(key)
+  const target = aliases.get(key)
+  return target === undefined ? undefined : byRoute.get(routeKey(route.provider, target))
 }
 
-export function modelExtra(id) {
-  return extras.get(canonicalId(id))
+export function findModel(id, provider) {
+  if (provider !== undefined) return lookupModel(provider, id)
+  // Single-argument lookup keeps the old behaviour: legacy @intl suffix picks
+  // the international catalog; a bare id prefers CN, then falls back to intl.
+  const legacy = splitModelId(id)
+  if (legacy.region === REGION_INTL) return lookupModel(intlProviderId, legacy.id)
+  return lookupModel(providerId, id) || lookupModel(intlProviderId, id)
+}
+
+export function modelExtra(id, provider) {
+  let ref
+  if (provider !== undefined) {
+    ref = resolveModelRef(provider, id)
+  } else {
+    const legacy = splitModelId(id)
+    ref = { provider: providerForRegion(legacy.region), id: legacy.id }
+  }
+  if (!ref) return undefined
+  const key = routeKey(ref.provider, ref.id)
+  if (extras.has(key)) return extras.get(key)
+  const target = aliases.get(key)
+  return target === undefined ? undefined : extras.get(routeKey(ref.provider, target))
 }
 
 /** Whether a model is gated (e.g. Pro Only) for the current account. */
-export function isModelGated(id) {
-  return Boolean(entryOf(id)?.gated)
+export function isModelGated(id, provider) {
+  return Boolean(modelExtra(id, provider)?.gated)
 }
 
 // Map model id -> gated metadata from the live catalog's tier definitions.
@@ -218,7 +291,7 @@ function gateMap(carrier) {
     const label = tier.badge?.labelEn || tier.badge?.label || '需升级'
     const zh = tier.badge?.label || label
     for (const id of (Array.isArray(tier.modelIds) ? tier.modelIds : [])) {
-      if (typeof id === 'string' && id) map.set(id, { gated: true, gateLabel: `${zh} · 当前账号不可用` })
+      if (typeof id === 'string' && id) map.set(id, { gated: true, gateLabel: zh })
     }
   }
   return map
@@ -253,10 +326,12 @@ export function applyOfficialModels(official, region = REGION_CN) {
   const chat = official.filter(isChatModel)
   if (!chat.length) throw new Error('官方模型清单中没有可用的聊天模型')
 
+  const provider = providerForRegion(region)
   const gates = gateMap(official)
-  const snapshot = new Map((regionCatalogs.get(region) || catalog).map(entry => [entry.id, entry]))
+  const snapshot = new Map((regionCatalogs.get(region) || []).map(entry => [entry.id, entry]))
   const merged = []
   const seen = new Set()
+  const pendingAliases = new Map()
 
   for (const model of chat) {
     const id = model.id
@@ -275,9 +350,7 @@ export function applyOfficialModels(official, region = REGION_CN) {
       ...(gate ? { gated: gate.gated, gateLabel: gate.gateLabel } : {}),
     })
     for (const alias of (Array.isArray(model.aliases) ? model.aliases : [])) {
-      if (typeof alias === 'string' && alias && alias !== id && !byId.has(modelId(alias, region))) {
-        aliases.set(modelId(alias, region), modelId(id, region))
-      }
+      if (typeof alias === 'string' && alias && alias !== id) pendingAliases.set(alias, id)
     }
   }
 
@@ -287,11 +360,15 @@ export function applyOfficialModels(official, region = REGION_CN) {
     seen.add(entry.id)
   }
 
+  for (const [alias, target] of pendingAliases) {
+    const key = routeKey(provider, alias)
+    if (!seen.has(alias) && !aliases.has(key)) aliases.set(key, target)
+  }
+
   const before = (regionCatalogs.get(region) || []).length
   regionCatalogs.set(region, merged)
   models = buildModels()
-  byId = new Map(models.map(model => [model.id, model]))
-  rebuildExtras()
+  rebuildIndexes()
   return merged.length - before
 }
 

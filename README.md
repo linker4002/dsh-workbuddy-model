@@ -14,8 +14,8 @@
 - **上下文自动压缩**：长会话按体积折叠旧工具输出、生成摘要，网关超长时自动压缩重试。
 - **模型清单自动同步**：启动或打开模型菜单时拉取官方清单，新模型无需升级插件即可出现。
 - **积分倍率显示**：每个模型旁显示当前 `x` 倍率（含限时免费活动），一眼看清消耗速度。
-- **不可用模型灰显**：当前账号无权限的模型（如 Pro Only）仍显示但标灰并注明「当前账号不可用」，选择时会被拒绝并提示升级。
-- **国内版 + 国际版双账号**：两个账号的模型同时出现在菜单里，选中即走对应账号与网关，互不串号。
+- **不可用模型灰显**：当前账号无权限的模型（如 Pro Only）仍显示但标灰并注明不可用（如 `Pro Only · x4.34`），选择时会被拒绝并提示升级。
+- **国内版 + 国际版双账号**：两个账号作为独立厂商并排显示（`WorkBuddy` | `WorkBuddy AI`），模型在各自列内纵向排列；选中即走对应账号与网关，互不串号。
 - **凭证本地保管**：明文凭证只以 `0600` 权限存于本机，不上传、不遥测、不写进分发包。
 
 ## 工作原理
@@ -81,20 +81,20 @@ dsh plugin --profile desktop add ./dsh-workbuddy-model-0.1.2.tgz
 
 ### 国内版 + 国际版双账号
 
-插件会读取 `workbuddy-vault/` 下所有区域的账号，在 DSH 模型菜单里一起列出：
+插件会读取 `workbuddy-vault/` 下所有区域的账号，在 DSH 模型菜单里作为两个独立厂商并排展示：左列 `WorkBuddy`（国内版），右列 `WorkBuddy AI`（国际版）；厂商标题横向排列，模型 id 在各自列内纵向排列并独立滚动（仅布局，不影响原生模型菜单的行为）：
 
-| 区域 | 凭证目录 | 网关 | 模型 id |
-| --- | --- | --- | --- |
-| 国内版（CN） | `workbuddy-vault/cn/` | `www.workbuddy.cn` | 原始 id，如 `hy4std` |
-| 国际版（WorkBuddy AI） | `workbuddy-vault/intl/` | `www.workbuddy.ai` | 加 `@intl` 后缀，如 `gpt-6-astra@intl` |
+| 区域 | 凭证目录 | 网关 | 菜单厂商 | 模型 id |
+| --- | --- | --- | --- | --- |
+| 国内版（CN） | `workbuddy-vault/cn/` | `www.workbuddy.cn` | `WorkBuddy` | 原始 id，如 `hy4std` |
+| 国际版（WorkBuddy AI） | `workbuddy-vault/intl/` | `www.workbuddy.ai` | `WorkBuddy AI` | 原始 id，如 `gpt-6-astra` |
 
-两边都有的模型用后缀区分，选中即走对应账号和网关。登录国际版：
+两边都有的模型由厂商区分，选中即走对应账号和网关；旧版 `@intl` 后缀的会话选择仍然兼容。登录国际版：
 
 ```bash
 node scripts/login.mjs --base https://www.workbuddy.ai --region intl --platform workbuddy-ai
 ```
 
-登录完成后重启 DSH，菜单里就会出现带 `@intl` 后缀的国际版模型。
+登录完成后重启 DSH，模型菜单会显示 `WorkBuddy AI` 列。
 
 ## 配置
 

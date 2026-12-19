@@ -2,7 +2,8 @@ import { LlmAdapter, LlmError, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { WorkbuddyClient, WorkbuddyError, loadVaults, REGION_CN, REGION_INTL } from './workbuddy-client.js'
 import {
   applyOfficialModels, catalogSize, contextWindow, findModel, isModelGated,
-  modelExtra, models, providerId, splitModelId,
+  modelExtra, models, providerId, providerIds, providerName, regionForProvider,
+  resolveModelRef,
 } from './models.js'
 
 // The gateway publishes new account models without any plugin release. Pull
@@ -97,14 +98,15 @@ class WorkbuddyAdapter extends LlmAdapter {
     this.readImage = readImage
   }
 
-  // Pick the account client for a (possibly @intl-suffixed) model id.
-  clientFor(modelId) {
-    const { region } = splitModelId(modelId)
+  // Pick the account client for a (provider, possibly legacy @intl) model.
+  clientFor(provider, id) {
+    const ref = resolveModelRef(provider, id)
+    const region = ref?.region || REGION_CN
     return this.clients.get(region) || this.client
   }
 
   providerInfo(provider) {
-    return { id: provider, name: 'WorkBuddy' }
+    return { id: provider, name: providerName(provider) }
   }
 
   // Never retry automatically: each retry would bill the WorkBuddy account again.
@@ -112,19 +114,21 @@ class WorkbuddyAdapter extends LlmAdapter {
     return resolveRetryPolicy({ mode: 'normal', maxRetries: 0 }, providerId)
   }
 
-  async listModels() {
+  async listModels(provider) {
+    if (!regionForProvider(provider)) return []
     await syncOfficialModels(this.clients)
-    return models
+    return models.filter(model => model.provider === provider)
   }
 
   async resolveModel(provider, id) {
-    const model = findModel(id)
-    if (provider !== providerId || !model) {
-      throw new LlmError('请在模型菜单中选择 WorkBuddy 账户模型。', 'UNKNOWN_MODEL')
+    const ref = resolveModelRef(provider, id)
+    const model = ref ? findModel(ref.id, ref.provider) : undefined
+    if (!ref || !model) {
+      throw new LlmError('请在模型菜单中选择 WorkBuddy 模型。', 'UNKNOWN_MODEL')
     }
     // Gated models (e.g. Pro Only) are shown greyed-out in the menu but cannot
     // be used with the current account. Fail early with a clear message.
-    if (isModelGated(id)) {
+    if (isModelGated(ref.id, ref.provider)) {
       throw new LlmError(
         `${model.name} 当前账号不可用（需升级）。请在模型菜单选择其它模型。`,
         'UNKNOWN_MODEL',
@@ -132,20 +136,22 @@ class WorkbuddyAdapter extends LlmAdapter {
     }
     // LlmResolvedModelInfo.context drives DSH's token meter and context
     // occupancy. Advertise the 960K window so long sessions are not treated
-    // as overflowing by the host.
-    return { ...model, context: { contextWindow: contextWindow() } }
+    // as overflowing by the host. The exact request identity must be echoed
+    // back (legacy @intl selections included).
+    return { ...model, provider, id, context: { contextWindow: contextWindow() } }
   }
 
   async *stream(options) {
-    const model = findModel(options.model)
-    if (!model) throw new LlmError('未找到所选的 WorkBuddy 模型。', 'UNKNOWN_MODEL')
-    if (isModelGated(options.model)) {
+    const ref = resolveModelRef(options.provider, options.model)
+    const model = ref ? findModel(ref.id, ref.provider) : undefined
+    if (!ref || !model) throw new LlmError('未找到所选的 WorkBuddy 模型。', 'UNKNOWN_MODEL')
+    if (isModelGated(ref.id, ref.provider)) {
       throw new LlmError(`${model.name} 当前账号不可用（需升级），请更换模型。`, 'UNKNOWN_MODEL')
     }
     // Route to the owning account. The gateway expects the bare model id;
-    // the @intl suffix only exists in DSH's menu.
-    const { id: wireModelId, region } = splitModelId(options.model)
-    const client = this.clientFor(options.model)
+    // legacy @intl ids are normalized by resolveModelRef.
+    const wireModelId = ref.id
+    const client = this.clientFor(options.provider, options.model)
 
     // Session titles are generated locally so they do not consume credits.
     if (options.purpose === 'session-title') {
@@ -204,7 +210,7 @@ class WorkbuddyAdapter extends LlmAdapter {
     }
 
     const configuredMax = options.maxTokens ?? 8192
-    const ceiling = Math.min(modelExtra(model.id)?.maxOutputTokens ?? 32768, 32768)
+    const ceiling = Math.min(modelExtra(ref.id, ref.provider)?.maxOutputTokens ?? 32768, 32768)
     const maxTokens = Math.max(1024, Math.min(configuredMax, ceiling))
 
     // DSH assigns one index per content block. Text stays streaming; tool-call
@@ -357,7 +363,9 @@ export async function apply(ctx) {
   }
   if (!clients.size) clients.set(REGION_CN, new WorkbuddyClient())
 
-  ctx.llm.registerAdapter([providerId], new WorkbuddyAdapter(
+  // Both accounts are separate providers so the selector can render them as
+  // side-by-side columns: CN = "WorkBuddy", intl = "WorkBuddy AI".
+  ctx.llm.registerAdapter([...providerIds], new WorkbuddyAdapter(
     clients, lifetime.signal, readImage,
   ))
   // Warm the catalog in the background. Never blocks startup; listModels()

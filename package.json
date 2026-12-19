@@ -1,9 +1,14 @@
 {
   "name": "dsh-workbuddy-model",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Use WorkBuddy account models as streaming chat models in DeepSeek Harness",
   "type": "module",
   "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
   "engines": {
     "node": ">=22.19.0",
     "dsh": ">=0.1.7-rc.1 <0.4.0-0"
@@ -16,6 +21,7 @@
   },
   "files": [
     "index.js",
+    "client.js",
     "workbuddy-client.js",
     "models.js",
     "messages.js",
@@ -33,6 +39,9 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
     }
   },
   "scripts": {
