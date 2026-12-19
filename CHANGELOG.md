@@ -2,6 +2,11 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## 0.3.1 (2026-12-19)
+
+- **不可用模型不可选**：`client.js` 把带 quiet 灰色标签的模型行标为 `disabled`/`aria-disabled`，整行改为灰色文字并降低透明度，与可用模型明显区分；同时拦截鼠标点击、键盘激活以及搜索模式下 Enter/Tab 结算，方向键导航也会跳过这些行。
+- 宿主侧 `stream()` 的拒绝逻辑保持不变，作为绕过界面时的兜底。
+
 ## 0.3.0 (2026-12-19)
 
 - **厂商分列布局**：国内版与国际版改为两个独立 provider（`workbuddy-account` → `WorkBuddy`、`workbuddy-ai` → `WorkBuddy AI`），模型 id 改为裸 id；新增 `client.js` 仅注入布局样式，把模型菜单的厂商分组排成左右并列的列，每列模型纵向排列、独立滚动。

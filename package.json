@@ -1,6 +1,6 @@
 {
   "name": "dsh-workbuddy-model",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Use WorkBuddy account models as streaming chat models in DeepSeek Harness",
   "type": "module",
   "main": "index.js",
