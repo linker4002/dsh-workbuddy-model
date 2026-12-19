@@ -446,6 +446,13 @@ export class WorkbuddyClient {
     if (!Array.isArray(list) || !list.length) {
       throw new WorkbuddyError('官方模型清单响应格式不正确或为空。', 'INVALID_RESPONSE')
     }
+    // Carrier metadata as non-enumerable props so array consumers are unaffected.
+    // modelTiers marks gated models (e.g. paywall / Pro Only); modelPromotions
+    // carries live discounts. models.js turns these into selector badges.
+    Object.defineProperties(list, {
+      modelTiers: { value: Array.isArray(body?.data?.modelTiers) ? body.data.modelTiers : [] },
+      modelPromotions: { value: Array.isArray(body?.data?.modelPromotions) ? body.data.modelPromotions : [] },
+    })
     return list
   }
 

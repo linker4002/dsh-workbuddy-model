@@ -1,8 +1,8 @@
 import { LlmAdapter, LlmError, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { WorkbuddyClient, WorkbuddyError, loadVaults, REGION_CN, REGION_INTL } from './workbuddy-client.js'
 import {
-  applyOfficialModels, catalogSize, contextWindow, findModel, modelExtra,
-  models, providerId, splitModelId,
+  applyOfficialModels, catalogSize, contextWindow, findModel, isModelGated,
+  modelExtra, models, providerId, splitModelId,
 } from './models.js'
 
 // The gateway publishes new account models without any plugin release. Pull
@@ -122,6 +122,14 @@ class WorkbuddyAdapter extends LlmAdapter {
     if (provider !== providerId || !model) {
       throw new LlmError('请在模型菜单中选择 WorkBuddy 账户模型。', 'UNKNOWN_MODEL')
     }
+    // Gated models (e.g. Pro Only) are shown greyed-out in the menu but cannot
+    // be used with the current account. Fail early with a clear message.
+    if (isModelGated(id)) {
+      throw new LlmError(
+        `${model.name} 当前账号不可用（需升级）。请在模型菜单选择其它模型。`,
+        'UNKNOWN_MODEL',
+      )
+    }
     // LlmResolvedModelInfo.context drives DSH's token meter and context
     // occupancy. Advertise the 960K window so long sessions are not treated
     // as overflowing by the host.
@@ -131,6 +139,9 @@ class WorkbuddyAdapter extends LlmAdapter {
   async *stream(options) {
     const model = findModel(options.model)
     if (!model) throw new LlmError('未找到所选的 WorkBuddy 模型。', 'UNKNOWN_MODEL')
+    if (isModelGated(options.model)) {
+      throw new LlmError(`${model.name} 当前账号不可用（需升级），请更换模型。`, 'UNKNOWN_MODEL')
+    }
     // Route to the owning account. The gateway expects the bare model id;
     // the @intl suffix only exists in DSH's menu.
     const { id: wireModelId, region } = splitModelId(options.model)

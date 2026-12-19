@@ -131,20 +131,39 @@ export function contextWindow() {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 960 * 1024
 }
 
+// Build a selector badge from the model's credit multiplier and gate state.
+// DSH 0.3.0 renders LlmModelInfo.badge beside the model name; putting the
+// consumption rate here surfaces it in the model menu instead of burying it
+// in the description. Gated models stay visible but get a warning tone.
+function badgeFor(entry) {
+  const rate = entry.credits ? entry.credits.replace(/^x/i, '') : ''
+  const gated = Boolean(entry.gated)
+  if (gated) {
+    // 'quiet' renders as muted grey text in DSH's Tag component. The model
+    // stays in the menu (so users can see it) but reads as unavailable.
+    return { text: '当前账号不可用', tone: 'quiet' }
+  }
+  if (rate) return { text: `x${rate}`, tone: 'neutral' }
+  return undefined
+}
+
 function buildModels() {
   const out = []
   for (const [region, entries] of regionCatalogs) {
     for (const entry of entries) {
       const fullId = modelId(entry.id, region)
       const label = region === REGION_INTL ? ' · 国际版' : ''
+      const gateMark = entry.gated ? `（${entry.gateLabel || '当前账号不可用'}）` : ''
+      const badge = badgeFor(entry)
       out.push({
         provider: providerId,
         id: fullId,
-        name: `${entry.name}${label}`,
+        name: `${entry.name}${label}${gateMark}`,
         description: entry.credits
-          ? `WorkBuddy${label} · ${entry.credits}`
-          : `WorkBuddy${label}`,
+          ? `WorkBuddy${label} · ${entry.credits}${gateMark}`
+          : `WorkBuddy${label}${gateMark}`,
         inputModalities: visionOf(fullId) ? ['text', 'image'] : ['text'],
+        ...(badge ? { badge } : {}),
       })
     }
   }
@@ -182,9 +201,49 @@ export function modelExtra(id) {
   return extras.get(canonicalId(id))
 }
 
+/** Whether a model is gated (e.g. Pro Only) for the current account. */
+export function isModelGated(id) {
+  return Boolean(entryOf(id)?.gated)
+}
+
+// Map model id -> gated metadata from the live catalog's tier definitions.
+// A paywall tier (e.g. Pro Only) means the current account cannot use the
+// model, but it must still be advertised so users can see and plan upgrades.
+function gateMap(carrier) {
+  const map = new Map()
+  for (const tier of (carrier?.modelTiers || [])) {
+    if (!tier || tier.enabled === false) continue
+    const gated = tier.accessMode === 'paywall' || /paywall|paid|upgrade/i.test(String(tier.accessMode || ''))
+    if (!gated) continue
+    const label = tier.badge?.labelEn || tier.badge?.label || '需升级'
+    const zh = tier.badge?.label || label
+    for (const id of (Array.isArray(tier.modelIds) ? tier.modelIds : [])) {
+      if (typeof id === 'string' && id) map.set(id, { gated: true, gateLabel: `${zh} · 当前账号不可用` })
+    }
+  }
+  return map
+}
+
+// Apply live promotions (limited-time free, discounts) to the credit rate so
+// the badge reflects what the account is actually charged right now.
+function effectiveCredits(model, carrier) {
+  let rate = cleanCredits(model.credits)
+  for (const promo of (carrier?.modelPromotions || [])) {
+    if (!promo || promo.enabled === false || !Array.isArray(promo.modelIds)) continue
+    if (!promo.modelIds.includes(model.id)) continue
+    const discounted = promo.discount?.discountedCredits
+    if (typeof discounted === 'string' && /x\s*[0-9.]+/i.test(discounted)) {
+      rate = cleanCredits(discounted)
+    } else if (Number(promo.discount?.factor) === 0) {
+      rate = 'x0.00'
+    }
+  }
+  return rate
+}
+
 /**
  * Merge a live gateway catalog (data.models[]) into one region's snapshot.
- * @param {Array} official - data.models[] from the gateway
+ * @param {Array} official - data.models[] (may carry modelTiers/modelPromotions)
  * @param {string} region - 'cn' | 'intl'
  * Returns the number of models added. Malformed payloads throw so the caller
  * keeps the previous catalog.
@@ -194,6 +253,7 @@ export function applyOfficialModels(official, region = REGION_CN) {
   const chat = official.filter(isChatModel)
   if (!chat.length) throw new Error('官方模型清单中没有可用的聊天模型')
 
+  const gates = gateMap(official)
   const snapshot = new Map((regionCatalogs.get(region) || catalog).map(entry => [entry.id, entry]))
   const merged = []
   const seen = new Set()
@@ -203,14 +263,16 @@ export function applyOfficialModels(official, region = REGION_CN) {
     if (seen.has(id)) continue
     seen.add(id)
     const known = snapshot.get(id)
+    const gate = gates.get(id)
     merged.push({
       id,
       name: known?.name || officialName(id, model.name),
-      credits: cleanCredits(model.credits) || known?.credits || '',
+      credits: effectiveCredits(model, official) || known?.credits || '',
       maxOutputTokens: Number(model.maxOutputTokens) > 0
         ? Math.floor(Number(model.maxOutputTokens))
         : (known?.maxOutputTokens || 32768),
       vision: model.supportsImages !== false && model.disabledMultimodal !== true,
+      ...(gate ? { gated: gate.gated, gateLabel: gate.gateLabel } : {}),
     })
     for (const alias of (Array.isArray(model.aliases) ? model.aliases : [])) {
       if (typeof alias === 'string' && alias && alias !== id && !byId.has(modelId(alias, region))) {

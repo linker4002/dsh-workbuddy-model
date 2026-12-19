@@ -2,6 +2,11 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## 0.2.1 (2026-12-19)
+
+- **积分倍率 badge**：模型菜单里直接显示当前消耗倍率（`x` 值），限时免费等 promotions 会覆盖为实际生效值。
+- **不可用模型灰显**：`modelTiers` 中 paywall / Pro Only 的模型仍保留在菜单中，但以灰色 badge 标注「当前账号不可用」；`resolveModel` 与 `stream` 会拒绝这些模型并给出升级提示。
+
 ## 0.2.0 (2026-12-19)
 
 - **国内版 + 国际版双账号**：同时读取 `workbuddy-vault/cn/` 与 `workbuddy-vault/intl/`，两账号模型在 DSH 菜单里一起显示；国际版模型 id 加 `@intl` 后缀，选中后自动走对应账号与网关。
