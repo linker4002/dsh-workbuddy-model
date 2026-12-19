@@ -13,6 +13,7 @@
 - **图片输入**：按模型能力放行，DSH 附件自动转成标准 `image_url` data URL。
 - **上下文自动压缩**：长会话按体积折叠旧工具输出、生成摘要，网关超长时自动压缩重试。
 - **模型清单自动同步**：启动或打开模型菜单时拉取官方清单，新模型无需升级插件即可出现。
+- **国内版 + 国际版双账号**：两个账号的模型同时出现在菜单里，选中即走对应账号与网关，互不串号。
 - **凭证本地保管**：明文凭证只以 `0600` 权限存于本机，不上传、不遥测、不写进分发包。
 
 ## 工作原理
@@ -75,6 +76,23 @@ dsh plugin --profile desktop add ./dsh-workbuddy-model-0.1.2.tgz
 > 桌面端较新版本的登录态文件中 token 为 `$wbEncrypted` 加密字段，本插件不实现解密；遇到它请用第 1 或第 2 种方式。
 
 **凭证文件等同于账户登录态，请勿分享、打包或提交到仓库。**
+
+### 国内版 + 国际版双账号
+
+插件会读取 `workbuddy-vault/` 下所有区域的账号，在 DSH 模型菜单里一起列出：
+
+| 区域 | 凭证目录 | 网关 | 模型 id |
+| --- | --- | --- | --- |
+| 国内版（CN） | `workbuddy-vault/cn/` | `www.workbuddy.cn` | 原始 id，如 `hy4std` |
+| 国际版（WorkBuddy AI） | `workbuddy-vault/intl/` | `www.workbuddy.ai` | 加 `@intl` 后缀，如 `gpt-6-astra@intl` |
+
+两边都有的模型用后缀区分，选中即走对应账号和网关。登录国际版：
+
+```bash
+node scripts/login.mjs --base https://www.workbuddy.ai --region intl --platform workbuddy-ai
+```
+
+登录完成后重启 DSH，菜单里就会出现带 `@intl` 后缀的国际版模型。
 
 ## 配置
 

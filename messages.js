@@ -1,28 +1,26 @@
 // Message conversion shared by the LlmAdapter and the self-check script.
 //
-// Gateway compatibility notes:
+// Gateway compatibility rules handled here:
 //
-// 1. `system` role: some agent-style system prompts are rejected by the
-//    gateway (HTTP 400, code 11128), while the same text inside a `user`
-//    message is accepted. toChatMessages() therefore never emits a `system`
-//    role.
+// 1. The CN gateway rejects coding-agent `system` prompts (code 11128), so
+//    toChatMessages never emits a `system` role. The international gateway
+//    has the opposite rule and requires a leading system message; the client
+//    adds one for intl calls (see workbuddy-client.js).
 //
-// 2. No injected preamble: by default the user's own words are forwarded
-//    verbatim. Keeping the wire format minimal avoids surprising the model
-//    and matches the native client. Soft hints are opt-in via
-//    WORKBUDDY_DSH_CHAT_CONTEXT / WORKBUDDY_DSH_KEEP_SYSTEM.
+// 2. By default the user's own words are sent verbatim with no preamble.
+//    Soft hints are opt-in via WORKBUDDY_DSH_CHAT_CONTEXT / KEEP_SYSTEM.
 //
 // 3. Tool-call history: an assistant message carrying `tool_calls` must use
-//    content: '' (empty string), NOT null. With null the model tends to issue
-//    another tool call instead of answering after the tool result.
+//    content: '' (empty string), NOT null. With null the gateway/model tends
+//    to issue another tool call instead of answering after the tool result.
 //
-// 4. Images: DSH carries images as `{type:'image', attachment: ref}` blocks;
-//    the bytes live in the attachment store, not in the block. resolveImages()
+// 3. Images: DSH carries images as `{type:'image', attachment: ref}` blocks;
+//    the bytes live in the attachment store, not in the block. resolveImageBlocks()
 //    reads them and normalizes to OpenAI `{type:'image_url', image_url:{url}}`,
-//    which is the form the gateway accepts.
+//    which is the only form the WorkBuddy gateway accepts (verified 2026-11-25:
+//    the string and camelCase variants both return 「请求内容不合法」).
 
-// Kept for backwards compatibility with external importers. Empty by
-// default; see the injection block in toChatMessages().
+// Kept for backwards compatibility with external importers. Empty by default.
 export const CHAT_CONTEXT = ''
 
 function blocksOf(message) {
@@ -238,8 +236,7 @@ export function toChatMessages(options) {
     // intentionally omitted: this bridge is text + tools only.
   }
 
-  // No preamble by default: the user's own words are sent verbatim, keeping
-  // the wire format minimal and consistent with the native client.
+  // No preamble by default: the user's own words are sent verbatim.
   // Opt-ins, both default-off:
   //   WORKBUDDY_DSH_KEEP_SYSTEM=1   -> merge the full DSH system prompt
   //   WORKBUDDY_DSH_CHAT_CONTEXT=t  -> use `t` as a custom soft hint
@@ -259,9 +256,9 @@ export function toChatMessages(options) {
     if (lastUser >= 0) {
       const target = out[lastUser]
       if (!Array.isArray(target.content)) {
-        // Image turn: some models return an empty body when a text preamble
-        // precedes an image. The instruction is only a soft hint — keep the
-        // structured parts untouched.
+        // Image turn: Hy4-class models return an empty body when a text
+        // preamble precedes an image (measured 2026-11-25). The instruction
+        // is only a soft hint — keep the structured parts untouched.
         target.content = `${context}\n\n${target.content}`
       }
     }
@@ -278,8 +275,8 @@ export function toChatMessages(options) {
 // but still hands this adapter the expanded messages. So compaction belongs
 // here, in the bridge.
 //
-// The gateway accepts HTTP bodies up to at least 2 MiB; the effective
-// ceiling is the model's ~100000-token context (code 11115).
+// Measured against the real gateway: HTTP bodies up to 2 MiB are accepted;
+// the actual ceiling is the model's ~100000-token context (code 11115).
 //
 // Three layers, cheapest first:
 //   A. fold older/duplicate tool results (lossy but keeps every message and

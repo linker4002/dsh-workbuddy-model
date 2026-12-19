@@ -1,8 +1,8 @@
 import { LlmAdapter, LlmError, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
-import { WorkbuddyClient, WorkbuddyError } from './workbuddy-client.js'
+import { WorkbuddyClient, WorkbuddyError, loadVaults, REGION_CN, REGION_INTL } from './workbuddy-client.js'
 import {
   applyOfficialModels, catalogSize, contextWindow, findModel, modelExtra,
-  models, providerId,
+  models, providerId, splitModelId,
 } from './models.js'
 
 // The gateway publishes new account models without any plugin release. Pull
@@ -12,7 +12,7 @@ import {
 const MODEL_SYNC_TTL_MS = 30 * 60 * 1000
 let modelSync = null // { promise, at }
 
-function syncOfficialModels(client) {
+function syncOfficialModels(clients) {
   if (process.env.WORKBUDDY_DSH_STATIC_MODELS === '1') return Promise.resolve()
   const now = Date.now()
   // Reuse an in-flight or recent successful sync. A failed sync clears the
@@ -20,19 +20,20 @@ function syncOfficialModels(client) {
   if (modelSync && now - modelSync.at < MODEL_SYNC_TTL_MS) return modelSync.promise
 
   const entry = { at: now, promise: null }
-  entry.promise = client.fetchOfficialModels()
-    .then(list => {
-      const added = applyOfficialModels(list)
-      console.warn(
-        `[workbuddy] 官方模型清单已同步：${catalogSize()} 个可用模型`
-        + (added > 0 ? `（新增 ${added} 个）` : '')
-        + '。',
-      )
-    })
-    .catch(error => {
-      if (modelSync === entry) modelSync = null
-      console.warn(`[workbuddy] 官方模型清单同步失败，使用内置清单：${error?.message || error}`)
-    })
+  entry.promise = Promise.all(
+    [...clients.entries()].map(async ([region, client]) => {
+      try {
+        const list = await client.fetchOfficialModels()
+        const added = applyOfficialModels(list, region)
+        console.warn(
+          `[workbuddy] ${region === REGION_INTL ? '国际版' : 'CN'} 模型清单已同步：`
+          + `${added > 0 ? `新增 ${added} 个，` : ''}累计 ${catalogSize()} 个可用模型。`,
+        )
+      } catch (error) {
+        console.warn(`[workbuddy] ${region} 模型清单同步失败，使用内置清单：${error?.message || error}`)
+      }
+    }),
+  )
   modelSync = entry
   return entry.promise
 }
@@ -86,11 +87,20 @@ async function summarizeDropped(client, dropped, signal) {
 }
 
 class WorkbuddyAdapter extends LlmAdapter {
-  constructor(client, lifetime, readImage) {
+  // clients: Map<region, WorkbuddyClient>. The default CN client is also kept
+  // as `client` for backwards-compatible helpers (summaries, self-check).
+  constructor(clients, lifetime, readImage) {
     super()
-    this.client = client
+    this.clients = clients instanceof Map ? clients : new Map([[REGION_CN, clients]])
+    this.client = this.clients.get(REGION_CN) || [...this.clients.values()][0]
     this.lifetime = lifetime
     this.readImage = readImage
+  }
+
+  // Pick the account client for a (possibly @intl-suffixed) model id.
+  clientFor(modelId) {
+    const { region } = splitModelId(modelId)
+    return this.clients.get(region) || this.client
   }
 
   providerInfo(provider) {
@@ -103,7 +113,7 @@ class WorkbuddyAdapter extends LlmAdapter {
   }
 
   async listModels() {
-    await syncOfficialModels(this.client)
+    await syncOfficialModels(this.clients)
     return models
   }
 
@@ -121,6 +131,10 @@ class WorkbuddyAdapter extends LlmAdapter {
   async *stream(options) {
     const model = findModel(options.model)
     if (!model) throw new LlmError('未找到所选的 WorkBuddy 模型。', 'UNKNOWN_MODEL')
+    // Route to the owning account. The gateway expects the bare model id;
+    // the @intl suffix only exists in DSH's menu.
+    const { id: wireModelId, region } = splitModelId(options.model)
+    const client = this.clientFor(options.model)
 
     // Session titles are generated locally so they do not consume credits.
     if (options.purpose === 'session-title') {
@@ -166,7 +180,7 @@ class WorkbuddyAdapter extends LlmAdapter {
       let note = ''
       if (process.env.WORKBUDDY_DSH_NO_SUMMARY !== '1') {
         try {
-          note = await summarizeDropped(this.client, fitted.dropped, signal)
+          note = await summarizeDropped(client, fitted.dropped, signal)
         } catch (error) {
           console.warn(`[workbuddy] 语义压缩失败，改用规则摘要：${error?.message || error}`)
         }
@@ -194,8 +208,8 @@ class WorkbuddyAdapter extends LlmAdapter {
     const openTools = new Map()
 
     try {
-      for await (const event of this.client.chat({
-        model: model.id,
+      for await (const event of client.chat({
+        model: wireModelId,
         messages: chatMessages,
         tools: chatTools,
         maxTokens,
@@ -306,7 +320,7 @@ class WorkbuddyAdapter extends LlmAdapter {
 export const name = 'llm-workbuddy-model'
 export const inject = ['llm']
 
-export function apply(ctx) {
+export async function apply(ctx) {
   const lifetime = new AbortController()
   ctx.on('dispose', () => lifetime.abort())
 
@@ -320,11 +334,22 @@ export function apply(ctx) {
     return { ref: stored?.ref || ref, data: stored?.data }
   }
 
-  const client = new WorkbuddyClient()
+  // Build one client per available account (CN + international). If a vault
+  // cannot be read, fall back to the default client so the plugin still loads.
+  const clients = new Map()
+  try {
+    for (const vault of await loadVaults()) {
+      clients.set(vault.region, new WorkbuddyClient({ vaultFile: vault.file, region: vault.region }))
+    }
+  } catch (error) {
+    console.warn(`[workbuddy] 读取账号失败，使用默认凭证：${error?.message || error}`)
+  }
+  if (!clients.size) clients.set(REGION_CN, new WorkbuddyClient())
+
   ctx.llm.registerAdapter([providerId], new WorkbuddyAdapter(
-    client, lifetime.signal, readImage,
+    clients, lifetime.signal, readImage,
   ))
   // Warm the catalog in the background. Never blocks startup; listModels()
   // also awaits it, so the model menu is live on first open.
-  void syncOfficialModels(client)
+  void syncOfficialModels(clients)
 }

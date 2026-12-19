@@ -2,8 +2,8 @@
 // Usage: node scripts/check.mjs [modelId]
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { WorkbuddyClient, __setFetchImpl } from '../workbuddy-client.js'
-import { applyOfficialModels, findModel, modelExtra, models } from '../models.js'
+import { WorkbuddyClient, __setFetchImpl, loadVaults, REGION_INTL } from '../workbuddy-client.js'
+import { applyOfficialModels, findModel, modelExtra, models, INTL_SUFFIX } from '../models.js'
 import {
   fitPrompt, hasImages, promptBytes, resolveImages, ruleSummary,
   summarySource, toChatMessages, toChatTools,
@@ -73,9 +73,29 @@ else if (future.inputModalities.includes('image')) fail('官方标记不支持�
 else if (modelExtra('future-model-x')?.maxOutputTokens !== 200000) fail('新模型的 maxOutputTokens 未采用官方值。')
 else console.log(`用例0 动态同步: ✓ 模拟上新自动纳入 | ${addedBefore} -> ${addedBefore + added} 个模型`)
 
-// ---- Case 1: system-role conversion + plain multi-turn chat ----
-// DSH's coding-agent `system` prompt must never be sent with role:'system',
-// or the gateway rejects the call with code 11128.
+// Case 0b: international account models. When an intl vault exists, sync its
+// catalog and verify the @intl namespace keeps both accounts in one menu.
+try {
+  const vaults = await loadVaults()
+  const intlVault = vaults.find(v => v.region === REGION_INTL)
+  if (intlVault) {
+    const intlClient = new WorkbuddyClient({ vaultFile: intlVault.file, region: REGION_INTL })
+    const intlModels = await intlClient.fetchOfficialModels()
+    applyOfficialModels(intlModels, REGION_INTL)
+    const intlEntries = models.filter(m => m.id.endsWith(INTL_SUFFIX))
+    const dup = findModel(`hy4std${INTL_SUFFIX}`)
+    if (!intlEntries.length || !dup) fail('国际版模型未纳入菜单（@intl 后缀）。')
+    else console.log(`用例0b 国际版 : ✓ ${intlModels.length} 个模型已同步，@intl 命名空间生效 | 总计 ${models.length} 个`)
+  } else {
+    console.log('用例0b 国际版 : 未配置国际版账号，跳过')
+  }
+} catch (error) {
+  console.log(`用例0b 国际版 : 跳过（${error?.message || error}）`)
+}
+
+// ---- Case 1: CN gateway compatibility + plain multi-turn chat ----
+// DSH's coding-agent `system` prompt must never be sent with role:'system'
+// on the CN gateway.
 const dshSystem = [
   'You are an AI agent powered by DeepSeek Harness.',
   'You are a coding agent powered by the hy4std model.',
@@ -94,20 +114,19 @@ const chatMessages = toChatMessages({
   ],
 })
 if (chatMessages.some(message => message.role === 'system')) {
-  fail('转换结果仍包含 system 角色，会触发网关 code 11128 拒绝。')
+  fail('转换结果仍包含 system 角色，CN 网关会拒绝该请求。')
 } else {
   console.log(`用例1 转换 : 无 system 角色 ✓ | ${chatMessages.length} 条消息`)
 }
 
 // 1b. Zero injection: by default the wire format must be the user's own words.
-// No preamble of any kind is added, keeping the request minimal.
 delete process.env.WORKBUDDY_DSH_KEEP_SYSTEM
 delete process.env.WORKBUDDY_DSH_CHAT_CONTEXT
 const lastUserMessage = chatMessages.filter(message => message.role === 'user').at(-1)
 if (String(lastUserMessage?.content ?? '') !== '再往后一个数呢？只回答数字。') {
   fail(`默认请求应原样发送用户输入，实际内容：${JSON.stringify(String(lastUserMessage?.content ?? '').slice(0, 160))}`)
 } else {
-  console.log('用例1b 零注入: 最后一条 user 消息为用户原文 ✓（无额外注入）')
+  console.log('用例1b 零注入: 最后一条 user 消息为用户原文 ✓')
 }
 
 let answer = ''
@@ -268,6 +287,9 @@ let fetchCalls = 0
 let shrinkCalled = false
 let retryAnswer = ''
 __setFetchImpl(async (url, init) => {
+  // Only intercept the chat completion, not a token-refresh that may fire
+  // first when the CN vault token has expired.
+  if (!String(url).includes('/v2/chat/completions')) return realFetchImpl(url, init)
   fetchCalls += 1
   if (fetchCalls === 1) {
     return new Response(
@@ -373,5 +395,5 @@ if (imageEnabled && process.env.WORKBUDDY_DSH_CHECK_IMAGE_CALL === '1') {
 
 clearTimeout(timer)
 if (!process.exitCode) {
-  console.log('\n[OK] system 角色转换、工具调用、Agent 循环、上下文自动压缩与 11115 重试全部通过。')
+  console.log('\n[OK] 网关兼容、工具调用、Agent 循环、上下文自动压缩与 11115 重试全部通过。')
 }

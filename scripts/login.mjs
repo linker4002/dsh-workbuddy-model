@@ -37,6 +37,8 @@ const option = (name, fallback) => {
 }
 const BASE = (option('--base', process.env.WORKBUDDY_DSH_AUTH_BASE || DEFAULT_BASE)).replace(/\/+$/, '')
 const REGION = option('--region', 'cn')
+// International (www.workbuddy.ai) uses platform=workbuddy-ai; CN uses workbuddy.
+const PLATFORM = option('--platform', process.env.WORKBUDDY_DSH_PLATFORM || (REGION === 'cn' ? 'workbuddy' : 'workbuddy-ai'))
 const NO_OPEN = args.includes('--no-open')
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
 const VAULT_ROOT = process.env.WORKBUDDY_DSH_VAULT_DIR || join(DSH_HOME, 'workbuddy-vault')
@@ -116,7 +118,7 @@ function openBrowser(url) {
 console.log(`登录服务 : ${BASE}`)
 let response
 try {
-  response = await fetch(`${BASE}${API_PREFIX}/auth/state?platform=workbuddy`, {
+  response = await fetch(`${BASE}${API_PREFIX}/auth/state?platform=${encodeURIComponent(PLATFORM)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
     body: '{}',
@@ -130,7 +132,7 @@ const stateData = dataOf(stateDocument)
 const state = firstString(stateData, ['state', 'State'])
 if (!state) die(`登录服务未返回 state（HTTP ${response.status}）：${JSON.stringify(stateDocument).slice(0, 300)}`)
 const authUrl = firstString(stateData, ['authUrl', 'auth_url', 'url', 'Url'])
-  || `${BASE}/login?platform=workbuddy&state=${encodeURIComponent(state)}`
+  || `${BASE}/login?platform=${encodeURIComponent(PLATFORM)}&state=${encodeURIComponent(state)}`
 
 console.log('\n请在浏览器打开下面的链接并登录 WorkBuddy 账号：\n')
 console.log(`  ${authUrl}\n`)

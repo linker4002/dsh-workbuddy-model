@@ -2,6 +2,13 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## 0.2.0 (2026-12-19)
+
+- **国内版 + 国际版双账号**：同时读取 `workbuddy-vault/cn/` 与 `workbuddy-vault/intl/`，两账号模型在 DSH 菜单里一起显示；国际版模型 id 加 `@intl` 后缀，选中后自动走对应账号与网关。
+- **国际版适配**：模型清单接口 `/v3/config`；国际版网关要求首条 `system` 消息（CN 相反），按账号自动适配；使用国际版客户端的独立 device id 与版本号。
+- **登录脚本**：新增 `--platform` 参数，国际版用 `platform=workbuddy-ai`；`--region intl` 自动推导。
+- 自检新增国际版模型清单用例；11115 重试用例对 token 过期场景更稳健。
+
 ## 0.1.3 (2026-12-14)
 
 - **DeepSeek Harness 0.3.0 兼容**：放宽 `engines.dsh` 与 `@deepseek-ai/dsh-llm` peer 范围至 `<0.4.0-0`，插件不再被 0.3.0 宿主按版本范围静默跳过。

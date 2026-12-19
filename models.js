@@ -11,6 +11,21 @@
 
 export const providerId = 'workbuddy-account'
 
+export const REGION_CN = 'cn'
+export const REGION_INTL = 'intl'
+
+// Model ids are namespaced by account region so both catalogs can coexist in
+// one DSH menu. CN models keep their bare id; intl models get an @intl suffix.
+export const INTL_SUFFIX = '@intl'
+export function modelId(id, region) {
+  return region === REGION_INTL ? `${id}${INTL_SUFFIX}` : id
+}
+export function splitModelId(id) {
+  const str = String(id || '')
+  if (str.endsWith(INTL_SUFFIX)) return { id: str.slice(0, -INTL_SUFFIX.length), region: REGION_INTL }
+  return { id: str, region: REGION_CN }
+}
+
 // Models that generate images/video instead of chat text. The gateway lists
 // them in data.models too, but they have no tool-call/chat capability and
 // must never appear in an LLM adapter's model menu.
@@ -32,8 +47,11 @@ function cleanCredits(value) {
 
 function officialName(id, name) {
   const raw = String(name || '').trim()
-  // Keep the catalog's display name verbatim; fall back to the raw id.
-  return !raw || raw.toLowerCase() === id.toLowerCase() ? id : raw
+  if (!raw || raw === id) return id
+  // Official names like "Hy4 flash" / "MiniMax-M4" are nicer than raw ids.
+  // Capitalize the first letter for ids such as "minimax-m4" -> not needed:
+  // keep the official string verbatim.
+  return raw
 }
 
 // Offline snapshot. Order follows the official `cli` agent whitelist first,
@@ -84,16 +102,21 @@ function envIds(name) {
   return new Set(raw.split(',').map(item => item.trim()).filter(Boolean))
 }
 
-// Current effective catalog. Replaced by applyOfficialModels() when the live
-// gateway catalog is available.
-let activeCatalog = catalog
+// Catalogs keyed by region. CN starts with the offline snapshot; intl is
+// populated only when a live intl catalog is synced.
+const regionCatalogs = new Map([[REGION_CN, catalog]])
+
+function entryOf(id) {
+  const { id: bare, region } = splitModelId(id)
+  return (regionCatalogs.get(region) || []).find(entry => entry.id === bare)
+}
 
 function visionOf(id) {
   const off = envIds('WORKBUDDY_DSH_NO_IMAGE_MODELS')
   if (off && (off.has('*') || off.has(id))) return false
   const on = envIds('WORKBUDDY_DSH_IMAGE_MODELS')
   if (on && (on.has('*') || on.has(id))) return true
-  return Boolean(activeCatalog.find(entry => entry.id === id)?.vision)
+  return Boolean(entryOf(id)?.vision)
 }
 
 export function modelSupportsImage(id) {
@@ -109,26 +132,42 @@ export function contextWindow() {
 }
 
 function buildModels() {
-  return activeCatalog.map(entry => ({
-    provider: providerId,
-    id: entry.id,
-    name: entry.name,
-    description: entry.credits
-      ? `WorkBuddy 账户积分 · ${entry.credits}`
-      : 'WorkBuddy 账户积分',
-    inputModalities: visionOf(entry.id) ? ['text', 'image'] : ['text'],
-  }))
+  const out = []
+  for (const [region, entries] of regionCatalogs) {
+    for (const entry of entries) {
+      const fullId = modelId(entry.id, region)
+      const label = region === REGION_INTL ? ' · 国际版' : ''
+      out.push({
+        provider: providerId,
+        id: fullId,
+        name: `${entry.name}${label}`,
+        description: entry.credits
+          ? `WorkBuddy${label} · ${entry.credits}`
+          : `WorkBuddy${label}`,
+        inputModalities: visionOf(fullId) ? ['text', 'image'] : ['text'],
+      })
+    }
+  }
+  return out
 }
 
 export let models = buildModels()
 let byId = new Map(models.map(model => [model.id, model]))
-let extras = new Map(activeCatalog.map(entry => [entry.id, {
-  credits: entry.credits,
-  maxOutputTokens: entry.maxOutputTokens,
-}]))
+let extras = new Map()
+function rebuildExtras() {
+  extras = new Map()
+  for (const [region, entries] of regionCatalogs) {
+    for (const entry of entries) {
+      extras.set(modelId(entry.id, region), {
+        credits: entry.credits,
+        maxOutputTokens: entry.maxOutputTokens,
+        region,
+      })
+    }
+  }
+}
+rebuildExtras()
 // Deprecated ids the gateway still accepts (e.g. step-5-preview -> step-5).
-// Keeps in-flight sessions valid after the catalog is refreshed, without
-// cluttering the model menu. Augmented by official `aliases` on sync.
 const aliases = new Map([['step-5-preview', 'step-5']])
 
 function canonicalId(id) {
@@ -144,18 +183,18 @@ export function modelExtra(id) {
 }
 
 /**
- * Merge the live gateway catalog (data.models[]) into the offline snapshot.
- * New official models are appended automatically; known models get their
- * name / credits / vision / maxOutputTokens refreshed. Returns the number of
- * models added. Any malformed payload throws and the caller keeps the
- * previous catalog.
+ * Merge a live gateway catalog (data.models[]) into one region's snapshot.
+ * @param {Array} official - data.models[] from the gateway
+ * @param {string} region - 'cn' | 'intl'
+ * Returns the number of models added. Malformed payloads throw so the caller
+ * keeps the previous catalog.
  */
-export function applyOfficialModels(official) {
+export function applyOfficialModels(official, region = REGION_CN) {
   if (!Array.isArray(official) || !official.length) throw new Error('官方模型清单为空')
   const chat = official.filter(isChatModel)
   if (!chat.length) throw new Error('官方模型清单中没有可用的聊天模型')
 
-  const snapshot = new Map(catalog.map(entry => [entry.id, entry]))
+  const snapshot = new Map((regionCatalogs.get(region) || catalog).map(entry => [entry.id, entry]))
   const merged = []
   const seen = new Set()
 
@@ -166,8 +205,6 @@ export function applyOfficialModels(official) {
     const known = snapshot.get(id)
     merged.push({
       id,
-      // Keep curated names for models we already ship; use the official name
-      // only for models that are genuinely new to this plugin.
       name: known?.name || officialName(id, model.name),
       credits: cleanCredits(model.credits) || known?.credits || '',
       maxOutputTokens: Number(model.maxOutputTokens) > 0
@@ -176,29 +213,32 @@ export function applyOfficialModels(official) {
       vision: model.supportsImages !== false && model.disabledMultimodal !== true,
     })
     for (const alias of (Array.isArray(model.aliases) ? model.aliases : [])) {
-      if (typeof alias === 'string' && alias && alias !== id && !byId.has(alias)) {
-        aliases.set(alias, id)
+      if (typeof alias === 'string' && alias && alias !== id && !byId.has(modelId(alias, region))) {
+        aliases.set(modelId(alias, region), modelId(id, region))
       }
     }
   }
 
-  // Keep offline-only ids (e.g. a model removed from the API) so an in-flight
-  // session never loses its selected model.
-  for (const entry of catalog) {
+  // Keep offline-only ids from this region so in-flight sessions stay valid.
+  for (const entry of (regionCatalogs.get(region) || [])) {
     if (!seen.has(entry.id)) merged.push(entry)
     seen.add(entry.id)
   }
 
-  activeCatalog = merged
+  const before = (regionCatalogs.get(region) || []).length
+  regionCatalogs.set(region, merged)
   models = buildModels()
   byId = new Map(models.map(model => [model.id, model]))
-  extras = new Map(merged.map(entry => [entry.id, {
-    credits: entry.credits,
-    maxOutputTokens: entry.maxOutputTokens,
-  }]))
-  return merged.length - catalog.length
+  rebuildExtras()
+  return merged.length - before
 }
 
 export function catalogSize() {
-  return activeCatalog.length
+  let total = 0
+  for (const entries of regionCatalogs.values()) total += entries.length
+  return total
+}
+
+export function regionCatalogSize(region) {
+  return (regionCatalogs.get(region) || []).length
 }

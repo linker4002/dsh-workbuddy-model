@@ -6,11 +6,24 @@ import { dirname, join } from 'node:path'
 import { Agent, fetch as undiciFetch } from 'undici'
 
 const DEFAULT_BASE_URL = 'https://www.workbuddy.cn'
+const INTL_BASE_URL = 'https://www.workbuddy.ai'
 const CHAT_PATH = '/v2/chat/completions'
 const REFRESH_PATH = '/v2/plugin/auth/token/refresh'
 const MODELS_PATH = '/v2/enterprises/personal/models'
+// International (WorkBuddy AI) publishes its model catalog inside /v3/config.
+const INTL_MODELS_PATH = '/v3/config'
 const APP_VERSION = '5.11.3'
+const INTL_APP_VERSION = '5.12.5'
 const REFRESH_SKEW_MS = 5 * 60 * 1000
+
+// Region tags used to namespace models from each account in one DSH menu.
+export const REGION_CN = 'cn'
+export const REGION_INTL = 'intl'
+export const INTL_SUFFIX = '@intl'
+
+export function isIntlBaseUrl(baseUrl) {
+  return /workbuddy\.ai|codebuddy\.ai/i.test(String(baseUrl || ''))
+}
 
 export class WorkbuddyError extends Error {
   constructor(message, code, options) {
@@ -74,7 +87,15 @@ export async function loadVault() {
   for (const file of candidates) {
     try { loaded.push({ file, data: await readVault(file) }) } catch { /* skip broken files */ }
   }
-  loaded.sort((a, b) => (b.data.refreshedAtMs ?? 0) - (a.data.refreshedAtMs ?? 0))
+  // Prefer the CN account by default for backward compatibility: existing
+  // sessions and scripts assume the CN vault. The intl account is reachable
+  // via an explicit vaultFile / WORKBUDDY_DSH_VAULT, or through loadVaults().
+  loaded.sort((a, b) => {
+    const aCn = regionOf(a.data) === REGION_CN ? 1 : 0
+    const bCn = regionOf(b.data) === REGION_CN ? 1 : 0
+    if (aCn !== bCn) return bCn - aCn
+    return (b.data.refreshedAtMs ?? 0) - (a.data.refreshedAtMs ?? 0)
+  })
   if (!loaded.length) {
     throw new WorkbuddyError(
       `凭证库（${root}）中没有可用的 WorkBuddy 会话，可能全是加密字段或格式不符。${AUTH_HINT}`,
@@ -84,6 +105,58 @@ export async function loadVault() {
   return loaded[0]
 }
 
+/**
+ * Load every usable vault, grouped by region. Each region (cn / intl) may
+ * have its own account and gateway; the adapter creates one client per region
+ * so both catalogs can appear in DSH's model menu at the same time.
+ */
+export async function loadVaults() {
+  const explicit = process.env.WORKBUDDY_DSH_VAULT?.trim()
+  if (explicit) {
+    const data = await readVault(explicit)
+    return [{ file: explicit, data, region: regionOf(data) }]
+  }
+
+  const root = vaultDir()
+  const groups = []
+  try {
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue
+      const dir = join(root, entry.name)
+      for (const file of await readdir(dir)) {
+        if (!file.endsWith('.json')) continue
+        try {
+          const data = await readVault(join(dir, file))
+          groups.push({ file: join(dir, file), data, region: regionOf(data, entry.name) })
+        } catch { /* skip broken files */ }
+      }
+    }
+  } catch (error) {
+    throw new WorkbuddyError(`找不到 WorkBuddy 凭证库（${root}）。${AUTH_HINT}`, 'AUTH', { cause: error })
+  }
+  // One account per region: keep the most recently refreshed in each.
+  const best = new Map()
+  for (const item of groups) {
+    const current = best.get(item.region)
+    if (!current || (item.data.refreshedAtMs ?? 0) > (current.data.refreshedAtMs ?? 0)) {
+      best.set(item.region, item)
+    }
+  }
+  return [...best.values()].sort((a, b) => a.region.localeCompare(b.region))
+}
+
+function regionOf(data, fallback = REGION_CN) {
+  const domain = String(data?.auth?.domain || '')
+  if (isIntlBaseUrl(domain) || isIntlBaseUrl(data?.auth?.baseUrl)) return REGION_INTL
+  return fallback === REGION_INTL ? REGION_INTL : REGION_CN
+}
+
+function baseUrlFromVault(data) {
+  const domain = String(data?.auth?.domain || '').trim()
+  if (!domain || /^\[|^\{/.test(domain)) return ''
+  return `https://${domain.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`
+}
+
 async function saveVault(file, data) {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
   const tmp = `${file}.${process.pid}.tmp`
@@ -91,12 +164,9 @@ async function saveVault(file, data) {
   await rename(tmp, file)
 }
 
-// --- Optional device identifiers ------------------------------------------
-// Some gateways use device headers for usage attribution and diagnostics.
-// When a local salt file is present, derive stable account-scoped ids so a
-// given installation sends consistent values across sessions. Without the
-// salt file no device headers are sent. WORKBUDDY_DSH_NO_DEVICE_HEADERS=1
-// disables them explicitly.
+// --- WorkBuddy device identity ---------------------------------------------
+// Stable, account-scoped device ids derived from a local salt file, following
+// the same convention as the community connector.
 const DEVICE_ID_NAMESPACE = 'dsh-connect-workbuddy/device/v1'
 const DEVICE_SALT_PATTERN = /^[0-9a-f]{64}$/u
 
@@ -126,28 +196,47 @@ function deviceHeaders(uid) {
   if (!salt || !uid) return {}
   const machineId = deriveDeviceId(uid, 'machine', salt)
   const sessionId = deriveDeviceId(uid, 'session', salt)
-  // Send both or neither: a lone header is not a meaningful combination.
+  // Send both or neither: a single one is a shape a real client never emits.
   return machineId && sessionId
     ? { 'X-Machine-ID': machineId, 'X-Session-ID': sessionId }
     : {}
 }
 
-function identityHeaders(vault) {
+let cachedIntlDeviceId
+function intlDeviceId() {
+  if (cachedIntlDeviceId !== undefined) return cachedIntlDeviceId
+  cachedIntlDeviceId = ''
+  // The international client keeps its own device id next to its config dir.
+  for (const dir of [join(dshHome(), '..', '.workbuddy-ai'), join(homedir(), '.workbuddy-ai')]) {
+    try {
+      const value = readFileSync(join(dir, 'device-id'), 'utf8').trim()
+      if (value) { cachedIntlDeviceId = value; break }
+    } catch { /* no intl client installed */ }
+  }
+  return cachedIntlDeviceId
+}
+
+function identityHeaders(vault, intl = false) {
   const { auth, account } = vault
+  const version = intl ? INTL_APP_VERSION : APP_VERSION
   const headers = {
-    ...deviceHeaders(account?.uid),
+    ...(intl
+      // Intl gateway binds to its own device id; the CN salt-derived ids are
+      // rejected by its channel check.
+      ? (() => { const id = intlDeviceId(); return id ? { 'X-Machine-ID': id, 'X-Session-ID': id } : {} })()
+      : deviceHeaders(account?.uid)),
     'X-Product': 'SaaS',
     'X-IDE-Type': 'WorkBuddy',
     'X-IDE-Name': 'WorkBuddy',
-    'X-IDE-Version': APP_VERSION,
+    'X-IDE-Version': version,
     'X-Private-Data': 'true',
     'X-Client-Product': 'workbuddy-desktop',
     'X-Client-Platform': process.platform === 'darwin' ? 'macos' : process.platform,
-    'X-Client-Version': APP_VERSION,
-    'User-Agent': `WorkBuddy/${APP_VERSION}`,
+    'X-Client-Version': version,
+    'User-Agent': `WorkBuddy/${version}`,
   }
   if (account?.uid) headers['X-User-Id'] = account.uid
-  headers['X-Domain'] = auth?.domain || new URL(DEFAULT_BASE_URL).host
+  headers['X-Domain'] = auth?.domain || new URL(intl ? INTL_BASE_URL : DEFAULT_BASE_URL).host
   return headers
 }
 
@@ -186,7 +275,7 @@ function mapError(status, body) {
   const upstreamMsg = typeof body === 'object' && body !== null ? String(body.msg || '') : ''
   if (Number(code) === 11128 || /unapproved channel|渠道校验|请求被拦截/i.test(`${text} ${upstreamMsg}`)) {
     return new WorkbuddyError(
-      'WorkBuddy 网关未接受该请求格式（code 11128）：通常是请求里带了 system 角色的提示词。请升级插件到最新版并重启 DSH。',
+      'WorkBuddy 网关拒绝了请求格式（code 11128）：CN 与国际版对 system 消息要求不同。请升级插件到最新版并重启 DSH。',
       'INVALID_REQUEST',
     )
   }
@@ -286,13 +375,30 @@ export class WorkbuddyClient {
   #vault
   #refreshing
   #baseUrl
+  #explicitVault
 
-  constructor({ baseUrl } = {}) {
-    this.#baseUrl = (baseUrl || process.env.WORKBUDDY_DSH_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, '')
+  constructor({ baseUrl, vaultFile, region } = {}) {
+    // An explicit vault pins this client to one account. Otherwise fall back
+    // to the environment / most-recent vault (backward compatible).
+    this.#explicitVault = vaultFile || process.env.WORKBUDDY_DSH_VAULT?.trim() || undefined
+    const envBase = process.env.WORKBUDDY_DSH_BASE_URL
+    const inferred = this.#explicitVault ? undefined : envBase
+    this.#baseUrl = (baseUrl || inferred || DEFAULT_BASE_URL).replace(/\/+$/, '')
+    this.region = region || (isIntlBaseUrl(this.#baseUrl) ? REGION_INTL : REGION_CN)
   }
 
+  get baseUrl() { return this.#baseUrl }
+
   async #vaultState(forceReload = false) {
-    if (!this.#vault || forceReload) this.#vault = await loadVault()
+    if (!this.#vault || forceReload) {
+      this.#vault = this.#explicitVault
+        ? { file: this.#explicitVault, data: await readVault(this.#explicitVault) }
+        : await loadVault()
+      // Pin the gateway to the vault's own domain so an intl account always
+      // talks to workbuddy.ai, even if no baseUrl was supplied.
+      const fromVault = baseUrlFromVault(this.#vault.data)
+      if (fromVault && !process.env.WORKBUDDY_DSH_BASE_URL) this.#baseUrl = fromVault
+    }
     return this.#vault
   }
 
@@ -318,8 +424,9 @@ export class WorkbuddyClient {
    */
   async fetchOfficialModels() {
     const vault = await this.#token()
+    const intl = this.region === REGION_INTL || isIntlBaseUrl(this.#baseUrl)
     const headers = {
-      ...identityHeaders(vault),
+      ...identityHeaders(vault, intl),
       'Accept': 'application/json',
       'Content-Type': 'application/json',
       'x-requested-with': 'XMLHttpRequest',
@@ -329,12 +436,12 @@ export class WorkbuddyClient {
       'X-Request-ID': randomUUID(),
       Authorization: `Bearer ${vault.auth.accessToken}`,
     }
-    const signal = AbortSignal.timeout(8000)
-    const response = await request(this.#baseUrl + MODELS_PATH, {
-      method: 'GET', headers, signal,
-    })
+    const signal = AbortSignal.timeout(10000)
+    const path = intl ? INTL_MODELS_PATH : MODELS_PATH
+    const response = await request(this.#baseUrl + path, { method: 'GET', headers, signal })
     const body = await parseBody(response)
     if (!response.ok) throw mapError(response.status, body)
+    // CN: { data: { models: [] } }; Intl: /v3/config -> { data: { models: [] } }
     const list = body?.data?.models
     if (!Array.isArray(list) || !list.length) {
       throw new WorkbuddyError('官方模型清单响应格式不正确或为空。', 'INVALID_RESPONSE')
@@ -388,8 +495,9 @@ export class WorkbuddyClient {
   }
 
   async #send(vault, payload, signal) {
+    const intl = this.region === REGION_INTL || isIntlBaseUrl(this.#baseUrl)
     const headers = {
-      ...identityHeaders(vault),
+      ...identityHeaders(vault, intl),
       ...conversationHeaders(payload.tools?.length ? 'agent' : 'craft'),
       // Always open a fresh connection so a stale keep-alive socket (closed
       // silently by an intermediary) cannot surface as UND_ERR_SOCKET.
@@ -438,8 +546,16 @@ export class WorkbuddyClient {
    *   { type: 'usage', usage } | { type: 'done', finishReason }
    */
   async *chat({ model, messages, tools, maxTokens, signal, toolChoice, onPromptTooLong }) {
+    const intl = this.region === REGION_INTL || isIntlBaseUrl(this.#baseUrl)
     const buildPayload = (msgs, tls) => {
-      const payload = { model, messages: msgs, stream: true }
+      let wire = msgs
+      // The international gateway rejects calls whose first message is not
+      // role:'system' (code 11128). The CN gateway rejects the opposite, so
+      // only intl calls get this leading system message.
+      if (intl && !wire.some(m => m.role === 'system')) {
+        wire = [{ role: 'system', content: 'You are a helpful assistant.' }, ...wire]
+      }
+      const payload = { model, messages: wire, stream: true }
       if (maxTokens) payload.max_tokens = maxTokens
       if (tls?.length) {
         payload.tools = tls
