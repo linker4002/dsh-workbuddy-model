@@ -121,6 +121,9 @@ class WorkbuddyAdapter extends LlmAdapter {
   }
 
   async resolveModel(provider, id) {
+    // A restored session may point at an intl model (whose catalog only
+    // exists after the live sync) right at boot, before listModels ran.
+    await syncOfficialModels(this.clients)
     const ref = resolveModelRef(provider, id)
     const model = ref ? findModel(ref.id, ref.provider) : undefined
     if (!ref || !model) {
@@ -138,6 +141,7 @@ class WorkbuddyAdapter extends LlmAdapter {
   }
 
   async *stream(options) {
+    await syncOfficialModels(this.clients)
     const ref = resolveModelRef(options.provider, options.model)
     const model = ref ? findModel(ref.id, ref.provider) : undefined
     if (!ref || !model) throw new LlmError('未找到所选的 WorkBuddy 模型。', 'UNKNOWN_MODEL')
