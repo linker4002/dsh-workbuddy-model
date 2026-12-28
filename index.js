@@ -3,7 +3,7 @@ import { WorkbuddyClient, WorkbuddyError, loadVaults, REGION_CN, REGION_INTL } f
 import {
   applyOfficialModels, catalogSize, contextWindow, findModel, isModelGated,
   modelExtra, models, providerId, providerIds, providerName, regionCatalogSize,
-  resolveModelRef,
+  regionForProvider, resolveModelRef,
 } from './models.js'
 
 // The gateway publishes new account models without any plugin release. Pull

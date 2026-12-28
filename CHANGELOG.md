@@ -2,6 +2,10 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## 0.3.5 (2026-12-28)
+
+- 修复 0.3.4 引入的 `regionForProvider is not defined`：补回 `index.js` 中遗漏的导入，解决 WorkBuddy / WorkBuddy AI 两个 provider 加载失败。
+
 ## 0.3.4 (2026-12-28)
 
 - **模型菜单与消费倍率完全同步官方**：同步时以官方 `data.agents[name='cli'].models` 白名单作为唯一菜单来源，按官方顺序替换区域目录，不再把内置快照里的旧模型合并保留；官方下架的模型（如 `hy4flash` / `hy4flash-free`）会立即从菜单移除，已下线 id 仅在内部索引保留供旧会话解析。
