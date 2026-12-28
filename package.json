@@ -1,6 +1,6 @@
 {
   "name": "dsh-workbuddy-model",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Use WorkBuddy account models as streaming chat models in DeepSeek Harness",
   "type": "module",
   "main": "index.js",
@@ -11,10 +11,10 @@
   },
   "engines": {
     "node": ">=22.19.0",
-    "dsh": ">=0.1.7-rc.1 <0.4.0-0"
+    "dsh": ">=0.1.7-rc.1 <0.5.0-0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.4.0-0"
+    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.5.0-0"
   },
   "dependencies": {
     "undici": "^6.29.0"

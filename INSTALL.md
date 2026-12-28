@@ -160,7 +160,7 @@ dsh plugin --profile desktop remove dsh-workbuddy-model
 
 | 现象 | 原因与处理 |
 | --- | --- |
-| 模型菜单里没有 WorkBuddy | ① 装完没重启 DSH；② DSH 版本不在 `>=0.1.7-rc.1 <0.3.0-0`，宿主门禁会**静默跳过**整个 bundle；③ 检查 `dsh --profile <name> --dump-config` 里是否有 `llm-workbuddy-model` 节点 |
+| 模型菜单里没有 WorkBuddy | ① 装完没重启 DSH；② DSH 版本不在 `>=0.1.7-rc.1 <0.5.0-0`，宿主门禁会**静默跳过**整个 bundle；③ 检查 `dsh --profile <name> --dump-config` 里是否有 `llm-workbuddy-model` 节点 |
 | 报「找不到凭证库」 | 没做第 3 步，运行 `node scripts/login.mjs` |
 | 报「请求被拦截」/ `code 11128` | 网关拒绝部分 `role:'system'` 的 agent 提示词。本插件不发送 `system` 角色，出现这个说明装的是旧版，升级并重启 |
 | 报「登录态已失效」 | token 过期且刷新失败，重新运行 `login.mjs` |

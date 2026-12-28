@@ -2,6 +2,11 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## 0.3.3 (2026-12-28)
+
+- **DeepSeek Harness 0.4 兼容**：放宽 `engines.dsh` 与 `@deepseek-ai/dsh-llm` peer 范围至 `<0.5.0-0`，插件不再被 0.4.0 宿主按版本范围静默跳过。
+- 在 0.4.0-rc.1 下验证加载、双账号模型清单同步和流式对话；`LlmAdapter`、badge 及模型菜单 DOM 钩子与 0.3 保持一致，无需改动运行时代码。
+
 ## 0.3.2 (2026-12-24)
 
 - **冷启动解析修复**：`resolveModel()` 与 `stream()` 在解析模型前等待官方清单同步完成。之前应用启动时，已保存会话若指向仅存在于实时清单中的国际版模型，会因同步尚未完成而报 `UNKNOWN_MODEL`。

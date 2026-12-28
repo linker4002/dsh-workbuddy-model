@@ -43,7 +43,7 @@ DSH 执行工具 → 结果作为 role:'tool' 再次调用 → 最终回答
 
 | 项目 | 要求 |
 | --- | --- |
-| DeepSeek Harness | `>= 0.1.7-rc.1`，`< 0.3.0-0`（宿主会逐条校验 `dsh-*` peer 范围，写死单一版本可能被静默跳过） |
+| DeepSeek Harness | `>= 0.1.7-rc.1`，`< 0.5.0-0`（宿主会逐条校验 `dsh-*` peer 范围，写死单一版本可能被静默跳过） |
 | WorkBuddy | 一个可正常使用的账户 |
 | 系统 | macOS / Windows / Linux；Node 由 DSH 自带，无需另装 |
 | 网络 | 能访问网关地址（默认 `https://www.workbuddy.cn`） |
