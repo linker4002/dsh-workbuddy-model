@@ -4,13 +4,14 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { WorkbuddyClient, __setFetchImpl, loadVaults, REGION_INTL } from '../workbuddy-client.js'
 import { applyOfficialModels, findModel, intlProviderId, modelExtra, models, providerId } from '../models.js'
+import { REGION_CN } from '../workbuddy-client.js'
 import {
   fitPrompt, hasImages, promptBytes, resolveImages, ruleSummary,
   summarySource, toChatMessages, toChatTools,
 } from '../messages.js'
 import { modelSupportsImage } from '../models.js'
 
-const modelId = process.argv[2] || 'hy4flash-free'
+const modelId = process.argv[2] || 'hy4.1-flash'
 const model = findModel(modelId)
 if (!model) {
   console.error(`未知模型：${modelId}`)
@@ -42,35 +43,55 @@ const fail = message => {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 // ---- Case 0: model catalog / live sync (offline, no credits spent) ----
-// The offline snapshot must already contain the models WorkBuddy currently
-// publishes, the deprecated alias must still resolve, and image/video-only
-// models must never reach the model menu.
+// The offline snapshot must mirror the official `cli` whitelist; retired
+// models, image/video-only models and internal defaults must never reach the
+// selector, while deprecated aliases still resolve for saved sessions.
 const REQUIRED_IDS = [
-  'minimax-m4', 'glm-5.4', 'step-5', 'hy4-preview-x',
-  'deepseek-v4-flash', 'glm-4.6v', 'kimi-k2.5',
+  'auto', 'hy4std', 'hy4.1-flash', 'hy4.1-flash-paid', 'minimax-m4',
+  'qwen4-max', 'kimi-k3.2-flash', 'glm-5.4', 'step-5', 'mimo-v2.6-pro',
 ]
-const missing = REQUIRED_IDS.filter(id => !findModel(id))
+const missing = REQUIRED_IDS.filter(id => !findModel(id, providerId))
 if (missing.length) fail(`静态模型表缺少官方新模型：${missing.join(', ')}`)
-else console.log(`用例0 模型表 : ✓ 内置 ${models.length} 个模型，新模型齐全`)
+else console.log(`用例0 模型表 : ✓ 内置 ${models.length} 个模型，与官方 cli 白名单一致`)
 
-for (const id of ['hunyuan-image-alpha', 'kling-video-v3', 'minimax-video-h3', 'default']) {
-  if (findModel(id)) fail(`生图/视频/内部兜底模型不应出现在菜单：${id}`)
+for (const id of [
+  'hunyuan-image-alpha', 'kling-video-v3', 'minimax-video-h3', 'default',
+  'hy4flash', 'hy4flash-free', 'fast-model', 'glm-4.6v',
+]) {
+  if (findModel(id, providerId)) fail(`已下线/生图/视频/内部兜底模型不应出现在菜单：${id}`)
 }
-if (!findModel('step-5-preview')) fail('旧会话的 step-5-preview 别名未兼容。')
-else console.log('用例0 兼容性 : ✓ 生图/视频模型已排除 | 旧别名可用')
+if (!findModel('step-5-preview', providerId)) fail('旧会话的 step-5-preview 别名未兼容。')
+else console.log('用例0 兼容性 : ✓ 已下线及生图/视频模型已排除 | 旧别名可用')
 
 // Simulate the gateway publishing a brand-new model: it must appear with the
 // official name, credit multiplier, output cap and image capability.
-const fakeOfficial = [{
-  id: 'future-model-x', name: 'Future Model X', credits: 'x2.50 credits',
-  supportsImages: false, supportsToolCall: true, maxOutputTokens: 200000, tags: [],
-}]
+const currentCn = models.filter(m => m.provider === providerId)
+const fakeOfficial = [
+  ...currentCn.map(m => ({
+    id: m.id,
+    name: m.name,
+    credits: modelExtra(m.id, providerId)?.credits || '',
+    supportsImages: m.inputModalities.includes('image'),
+    supportsToolCall: true,
+    maxOutputTokens: modelExtra(m.id, providerId)?.maxOutputTokens || 32768,
+    tags: [],
+  })),
+  {
+    id: 'future-model-x', name: 'Future Model X', credits: 'x2.50 credits',
+    supportsImages: false, supportsToolCall: true, maxOutputTokens: 200000, tags: [],
+  },
+]
+Object.defineProperties(fakeOfficial, {
+  cliModels: { value: [...currentCn.map(m => m.id), 'future-model-x'] },
+  modelPromotions: { value: [] },
+  modelTiers: { value: [] },
+})
 const addedBefore = models.length
-const added = applyOfficialModels(fakeOfficial)
-const future = findModel('future-model-x')
+const added = applyOfficialModels(fakeOfficial, REGION_CN)
+const future = findModel('future-model-x', providerId)
 if (!future || added !== 1) fail('运行时同步未能自动纳入官方新模型。')
 else if (future.inputModalities.includes('image')) fail('官方标记不支持图片的模型被错误开启图片。')
-else if (modelExtra('future-model-x')?.maxOutputTokens !== 200000) fail('新模型的 maxOutputTokens 未采用官方值。')
+else if (modelExtra('future-model-x', providerId)?.maxOutputTokens !== 200000) fail('新模型的 maxOutputTokens 未采用官方值。')
 else console.log(`用例0 动态同步: ✓ 模拟上新自动纳入 | ${addedBefore} -> ${addedBefore + added} 个模型`)
 
 // Case 0b: international account models. When an intl vault exists, sync its
@@ -89,10 +110,12 @@ try {
     if (!intlEntries.length || !dup) fail('国际版模型未纳入菜单（workbuddy-ai 厂商）。')
     else if (intlEntries.some(m => m.id.endsWith('@intl') || m.name.includes('国际版'))) {
       fail('国际版模型仍带旧 @intl / 国际版 后缀，厂商列应为裸模型 id。')
+    } else if (intlModels.cliModels?.length && intlEntries.length !== intlModels.cliModels.length) {
+      fail(`国际版菜单与官方 cli 白名单不一致：${intlEntries.length} vs ${intlModels.cliModels.length}`)
     } else if (models.some(m => m.provider !== providerId && m.provider !== intlProviderId)) {
       fail('存在未知厂商的模型。')
     } else {
-      console.log(`用例0b 国际版 : ✓ ${intlModels.length} 个模型已同步到 workbuddy-ai 厂商`
+      console.log(`用例0b 国际版 : ✓ ${intlEntries.length} 个模型已同步到 workbuddy-ai 厂商`
         + ` | CN ${cnEntries.length} + 国际版 ${intlEntries.length} = ${models.length} 个`)
     }
   } else {
@@ -100,6 +123,62 @@ try {
   }
 } catch (error) {
   console.log(`用例0b 国际版 : 跳过（${error?.message || error}）`)
+}
+
+// Case 0c: the official `cli` whitelist is authoritative for removals, and
+// credit multipliers must follow active promotions only. A retired model
+// (hy4flash) stays resolvable for saved sessions but leaves the menu.
+{
+  const now = Date.now()
+  const past = new Date(now - 86400000).toISOString()
+  const future = new Date(now + 86400000).toISOString()
+  const simulated = [
+    { id: 'auto', name: 'Auto', credits: '', supportsImages: true, supportsToolCall: true, maxOutputTokens: 32000 },
+    { id: 'hy4std', name: 'Hy4', credits: 'x0.29 credits', supportsImages: true, supportsToolCall: true, maxOutputTokens: 64000 },
+    { id: 'hy4.1-flash', name: 'Hy4.1 flash', credits: 'x0.03', supportsImages: true, supportsToolCall: true, maxOutputTokens: 64000 },
+    { id: 'hy4flash', name: 'Hy4 flash', credits: 'x0.03', supportsImages: true, supportsToolCall: true, maxOutputTokens: 64000 },
+  ]
+  Object.defineProperties(simulated, {
+    cliModels: { value: ['auto', 'hy4std', 'hy4.1-flash'] },
+    modelPromotions: { value: [
+      { id: 'active-free', enabled: true, modelIds: ['hy4.1-flash'],
+        discount: { discountedCredits: '0x', factor: 0 }, schedule: { validFrom: past, validUntil: future } },
+      { id: 'expired-free', enabled: true, modelIds: ['hy4std'],
+        discount: { discountedCredits: '0x', factor: 0 }, schedule: { validFrom: past, validUntil: past } },
+    ] },
+    modelTiers: { value: [] },
+  })
+  // First advertise the legacy menu that still contained hy4flash, then sync
+  // the new whitelist that drops it — exactly the WorkBuddy upgrade path.
+  const legacy = simulated.slice()
+  Object.defineProperties(legacy, {
+    cliModels: { value: ['auto', 'hy4std', 'hy4.1-flash', 'hy4flash'] },
+    modelPromotions: { value: [] },
+    modelTiers: { value: [] },
+  })
+  applyOfficialModels(legacy, REGION_CN)
+  if (!findModel('hy4flash', providerId)) fail('用于模拟旧菜单的 hy4flash 未进入菜单。')
+
+  applyOfficialModels(simulated, REGION_CN)
+  const cnMenu = models.filter(m => m.provider === providerId)
+  if (cnMenu.length !== 3 || cnMenu.some(m => m.id === 'hy4flash')) {
+    fail('官方 cli 白名单未生效：已下线模型仍出现在菜单。')
+  } else if (!findModel('hy4flash', providerId)) {
+    fail('已下线模型未保留旧会话兼容。')
+  } else if (cnMenu.find(m => m.id === 'hy4.1-flash')?.badge?.text !== 'x0.00') {
+    fail('生效促销未反映为 x0.00。')
+  } else if (cnMenu.find(m => m.id === 'hy4std')?.badge?.text !== 'x0.29') {
+    fail('过期促销仍被应用。')
+  } else {
+    console.log('用例0c 白名单 : ✓ 已下线模型移出菜单且保留会话兼容 | 促销倍率与时段准确')
+  }
+
+  // Restore the live CN catalog so subsequent chat cases use real models.
+  const cnVault = (await loadVaults()).find(v => v.region === REGION_CN)
+  if (cnVault) {
+    const cnClient = new WorkbuddyClient({ vaultFile: cnVault.file, region: REGION_CN })
+    applyOfficialModels(await cnClient.fetchOfficialModels(), REGION_CN)
+  }
 }
 
 // ---- Case 1: code-11128 regression + plain multi-turn chat ----

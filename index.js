@@ -2,7 +2,7 @@ import { LlmAdapter, LlmError, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import { WorkbuddyClient, WorkbuddyError, loadVaults, REGION_CN, REGION_INTL } from './workbuddy-client.js'
 import {
   applyOfficialModels, catalogSize, contextWindow, findModel, isModelGated,
-  modelExtra, models, providerId, providerIds, providerName, regionForProvider,
+  modelExtra, models, providerId, providerIds, providerName, regionCatalogSize,
   resolveModelRef,
 } from './models.js'
 
@@ -25,10 +25,11 @@ function syncOfficialModels(clients) {
     [...clients.entries()].map(async ([region, client]) => {
       try {
         const list = await client.fetchOfficialModels()
-        const added = applyOfficialModels(list, region)
+        const delta = applyOfficialModels(list, region)
         console.warn(
-          `[workbuddy] ${region === REGION_INTL ? '国际版' : 'CN'} 模型清单已同步：`
-          + `${added > 0 ? `新增 ${added} 个，` : ''}累计 ${catalogSize()} 个可用模型。`,
+          `[workbuddy] ${region === REGION_INTL ? '国际版' : 'CN'} 模型清单已按官方菜单同步：`
+          + `${delta > 0 ? `增加 ${delta} 个，` : delta < 0 ? `移除 ${-delta} 个，` : ''}`
+          + `当前 ${regionCatalogSize(region)} 个，合计 ${catalogSize()} 个。`,
         )
       } catch (error) {
         console.warn(`[workbuddy] ${region} 模型清单同步失败，使用内置清单：${error?.message || error}`)
@@ -72,7 +73,7 @@ const SUMMARY_PROMPT = [
  * credits. Any failure falls back to the rule-based summary in the caller.
  */
 async function summarizeDropped(client, dropped, signal) {
-  const model = process.env.WORKBUDDY_DSH_SUMMARY_MODEL || 'hy4flash-free'
+  const model = process.env.WORKBUDDY_DSH_SUMMARY_MODEL || 'hy4.1-flash'
   const prompt = `${SUMMARY_PROMPT}\n${summarySource(dropped)}`
   let text = ''
   for await (const event of client.chat({

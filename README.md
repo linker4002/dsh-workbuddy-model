@@ -110,7 +110,7 @@ node scripts/login.mjs --base https://www.workbuddy.ai --region intl --platform 
 | `WORKBUDDY_DSH_CONTEXT_WINDOW` | 向 DSH 声明的上下文窗口（token） | `983040`（960K） |
 | `WORKBUDDY_DSH_MAX_PROMPT_BYTES` | 上下文压缩字节预算，`0` 关闭本地压缩 | `2097152`（2 MiB） |
 | `WORKBUDDY_DSH_NO_SUMMARY` | `1` = 关闭语义摘要，仅用规则摘要 | 启用语义摘要（免费模型） |
-| `WORKBUDDY_DSH_SUMMARY_MODEL` | 语义摘要使用的模型 | `hy4flash-free` |
+| `WORKBUDDY_DSH_SUMMARY_MODEL` | 语义摘要使用的模型 | `hy4.1-flash` |
 | `WORKBUDDY_DSH_CHAT_CONTEXT` | 自定义软提示，拼在本轮提问前 | 空（不注入任何提示词） |
 | `WORKBUDDY_DSH_KEEP_SYSTEM` | `1` = 把 DSH 完整 system 提示词并入 user 消息 | 关闭（可能被网关拒绝） |
 | `WORKBUDDY_DSH_TOOL_CHOICE` | 覆盖 `tool_choice`（`auto` / `required` / `none`） | `auto` |
@@ -124,21 +124,21 @@ node scripts/login.mjs --base https://www.workbuddy.ai --region intl --platform 
 
 ## 模型
 
-**清单会自动跟随上游更新**：启动或打开模型菜单时拉取官方模型清单，把新模型及其名称、积分倍率、图片能力、输出上限合并进菜单（30 分钟缓存，失败静默回退内置快照）。生图 / 视频 / 内部兜底模型不会进入菜单；已下线的 id 保留为别名，旧会话不会失效。设 `WORKBUDDY_DSH_STATIC_MODELS=1` 可完全关闭联网同步。
+**菜单与倍率完全跟随官方客户端**：启动或打开模型菜单时拉取官方清单，以 `data.agents[name='cli'].models` 白名单作为**唯一菜单来源**，按官方顺序显示；倍率取 `data.models[].credits` 并叠加当前生效的 `modelPromotions`（限时免费/折扣），按 `modelTiers` 标注不可用模型（灰显不可选，仍显示倍率）。30 分钟缓存，失败静默回退内置快照。官方下架的模型会同步从菜单移除，不再出现「菜单里没有、倍率为 0」的残留项；已下线 id 仍留在内部索引供旧会话解析。生图 / 视频 / 内部兜底模型不会进入菜单。设 `WORKBUDDY_DSH_STATIC_MODELS=1` 可完全关闭联网同步。
 
-内置快照（33 个聊天模型）中较常用的一批：
+内置快照（21 个模型，对应国内版官方 `cli` 白名单）：
 
 | 模型 ID | 显示名 | 积分倍率 |
 | --- | --- | --- |
-| `auto` | Auto · 自动选择 | 浮动 |
-| `fast-model` / `balanced-model` / `deep-model` | WorkBuddy · 快速 / 均衡 / 极致 | x0.15 / x0.50 / x1.00 |
-| `hy4flash-free` / `hy4flash` / `hy4std` / `hy4-preview-x` | Hy4 系列 | x0.00 / x0.03 / x0.29 / x0.29 |
-| `minimax-m4` / `minimax-m3.1-flash` / `minimax-m2.5` | MiniMax 系列 | x0.35 / x0.08 / x0.18 |
-| `deepseek-v4.1-flash` / `deepseek-v4-pro` / `deepseek-v4-flash` | DeepSeek 系列 | x0.11 / x0.51 / x0.17 |
-| `glm-5.4` / `glm-5.3` / `glm-5.3-flash` / `glm-4.6v` | GLM 系列 | x0.69 / x0.69 / x0.08 / x0.11 |
-| `step-5` | Step-5 | x0.33 |
-| `kimi-k3.1-pro` / `kimi-k3-1` / `kimi-k2.5` | Kimi 系列 | x0.97 / x1.62 / x0.45 |
-| `space-bunny` / `mimo-v2.6-pro` | 其他 | x0.08 / x0.13 |
+| `auto` | Auto | 浮动 |
+| `hy4std` | Hy4 | x0.29 |
+| `hy4.1-flash` / `hy4.1-flash-paid` | Hy4.1 flash（限时免费 / 付费） | x0.00 / x0.03 |
+| `minimax-m4` / `minimax-m4-highspeed` / `minimax-m3.1-flash` | MiniMax 系列 | x0.35 / x0.70 / x0.08 |
+| `qwen4-max` | Qwen4-Max | x0.53 |
+| `deepseek-v4.1-flash` / `deepseek-v4-pro` | DeepSeek 系列 | x0.11 / x0.51 |
+| `kimi-k3.2-flash` / `kimi-k3.1-pro` / `kimi-k3-1` / `kimi-k2.8-preview` | Kimi 系列 | x0.10 / x0.97 / x1.62 / x0.77 |
+| `glm-5.4` / `glm-5.3` / `glm-5.3-flash` / `glm-5.2` | GLM 系列 | x0.69 / x0.69 / x0.08 / x0.79 |
+| `space-bunny` / `step-5` / `mimo-v2.6-pro` | 其他 | x0.08 / x0.33 / x0.13 |
 
 图片能力直接采用官方清单的 `supportsImages` / `disabledMultimodal` 字段，新增模型无需手工维护能力表；需要人工覆盖时用上面两个图片开关。
 
@@ -201,14 +201,14 @@ npm pack             # 生成 dsh-workbuddy-model-<version>.tgz
 | 现象 | 处理 |
 | --- | --- |
 | 模型菜单里没有 WorkBuddy | 重启 DSH；`dsh plugin --profile desktop why dsh-workbuddy-model` 确认已安装；`dsh --profile <p> --dump-config` 看是否有 `llm-workbuddy-model` 节点（peer 范围不满足会被静默跳过） |
-| 上游上新了模型，插件里看不到 | 重启 DSH 触发同步；日志应出现 `[workbuddy] 官方模型清单已同步：N 个可用模型`。同步失败会自动回退内置快照 |
+| 上游上新/下架模型，插件里没同步 | 重启 DSH 触发同步；日志应出现 `[workbuddy] ... 模型清单已按官方菜单同步：...`。同步失败会自动回退内置快照 |
 | 「找不到凭证库」/「没有可用的会话」 | 运行 `node scripts/login.mjs` 或 `import-vault.mjs` |
 | `code 11128` / 「请求被拦截」 | 插件版本过旧仍在发送 `system` 角色，升级并重启 DSH |
 | `code 11115` / 内容过长 | 插件会自动再压一次重试；仍失败说明历史确实过长，请新开会话 |
 | 模型不调用工具 | 确认该会话工具已启用；可临时设 `WORKBUDDY_DSH_TOOL_CHOICE=required` 验证 |
 | 工具执行后反复再调同一工具 | assistant `tool_calls` 历史的 `content` 应为 `''`，升级插件即可 |
 | 「登录态已失效」 | 运行 `node scripts/login.mjs` 重新登录 |
-| 积分不足 / 限流 | 换 `hy4flash-free` 免费模型，或在账户页确认余额 |
+| 积分不足 / 限流 | 换 `hy4.1-flash` 限时免费模型，或在账户页确认余额 |
 | `MODULE_NOT_FOUND: messages.js` | 装到了缺文件的旧包，重新 `npm pack` 后安装 |
 | 回复空白 | 思考模型把 token 用在了推理上，重试或换非思考模型 |
 

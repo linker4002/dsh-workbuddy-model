@@ -3,11 +3,17 @@
 // `credits` is the billing multiplier from the official model catalog.
 //
 // The authoritative source is the gateway's
-//   GET /v2/enterprises/personal/models  ->  data.models[]
-// which carries id/name/credits/supportsImages/maxOutputTokens/contextWindow.
-// `catalog` below is an offline snapshot (as of 2026-12-05) used as a
-// fallback. At runtime `applyOfficialModels()` merges the live catalog so
-// newly released models show up in DSH without a plugin update.
+//   CN:  GET /v2/enterprises/personal/models
+//   INTL: GET /v3/config
+// which returns:
+//   data.agents[name='cli'].models  -> exact whitelist shown in the official UI
+//   data.models[]                   -> id/name/credits/capabilities for all models
+//   data.modelPromotions[]          -> live discounts (e.g. limited-time free)
+//   data.modelTiers[]               -> paywall / Pro Only gates
+// `catalog` below is an offline snapshot of the CN whitelist used only when
+// the live catalog cannot be fetched. `applyOfficialModels()` replaces the
+// region catalog with the official whitelist on every sync, so retired models
+// disappear from DSH's menu exactly when they disappear from WorkBuddy's.
 
 // Both accounts are separate DSH providers so the selector can show them as
 // side-by-side columns: CN is "WorkBuddy", international is "WorkBuddy AI".
@@ -79,29 +85,28 @@ function isChatModel(model) {
 }
 
 function cleanCredits(value) {
-  const match = /x\s*[0-9.]+/i.exec(String(value ?? ''))
-  return match ? match[0].replace(/\s+/g, '') : ''
+  const match = /(?:x\s*([0-9.]+)|([0-9.]+)\s*x)/i.exec(String(value ?? ''))
+  return match ? `x${match[1] ?? match[2]}` : ''
 }
 
 function officialName(id, name) {
   const raw = String(name || '').trim()
-  if (!raw || raw === id) return id
-  // Official names like "Hy4 flash" / "MiniMax-M4" are nicer than raw ids.
-  // Capitalize the first letter for ids such as "minimax-m4" -> not needed:
-  // keep the official string verbatim.
-  return raw
+  return !raw || raw === id ? id : raw
 }
 
-// Offline snapshot. Order follows the official `cli` agent whitelist first,
-// then the remaining chat models. `vision` reflects supportsImages.
+// Offline snapshot of the CN `cli` agent whitelist (as of 2026-12-28).
+// Used only when the live catalog cannot be fetched; a successful sync
+// replaces this list with the official one, including removals.
 const catalog = [
-  // --- official `cli` agent whitelist (what the WorkBuddy chat box offers) ---
-  { id: 'auto',                  name: 'Auto · 自动选择',        credits: '',      maxOutputTokens: 32000,  vision: true },
+  { id: 'auto',                  name: 'Auto',                   credits: '',      maxOutputTokens: 32000,  vision: true },
   { id: 'hy4std',                name: 'Hy4',                    credits: 'x0.29', maxOutputTokens: 64000,  vision: true },
-  { id: 'hy4flash-free',         name: 'Hy4 Flash · 免费',       credits: 'x0.00', maxOutputTokens: 64000,  vision: true },
-  { id: 'hy4flash',              name: 'Hy4 Flash',              credits: 'x0.03', maxOutputTokens: 64000,  vision: true },
+  { id: 'hy4.1-flash',           name: 'Hy4.1 flash',            credits: 'x0.00', maxOutputTokens: 64000,  vision: true },
+  { id: 'hy4.1-flash-paid',      name: 'Hy4.1 flash',            credits: 'x0.03', maxOutputTokens: 64000,  vision: true },
   { id: 'minimax-m4',            name: 'MiniMax-M4',             credits: 'x0.35', maxOutputTokens: 128000, vision: true },
-  { id: 'deepseek-v4.1-flash',   name: 'DeepSeek-V4.1-Flash',    credits: 'x0.11', maxOutputTokens: 128000, vision: true },
+  { id: 'qwen4-max',             name: 'Qwen4-Max',              credits: 'x0.53', maxOutputTokens: 128000, vision: true },
+  { id: 'minimax-m4-highspeed',  name: 'MiniMax-M4-Highspeed',   credits: 'x0.70', maxOutputTokens: 128000, vision: true },
+  { id: 'deepseek-v4.1-flash',   name: 'DeepSeek-V4.1-Flash',    credits: 'x0.00', maxOutputTokens: 128000, vision: true },
+  { id: 'kimi-k3.2-flash',       name: 'Kimi-K3.2-Flash',        credits: 'x0.10', maxOutputTokens: 128000, vision: true },
   { id: 'glm-5.4',               name: 'GLM-5.4',                credits: 'x0.69', maxOutputTokens: 32768,  vision: true },
   { id: 'glm-5.3',               name: 'GLM-5.3',                credits: 'x0.69', maxOutputTokens: 64000,  vision: true },
   { id: 'glm-5.3-flash',         name: 'GLM-5.3-Flash',          credits: 'x0.08', maxOutputTokens: 131072, vision: true },
@@ -114,22 +119,6 @@ const catalog = [
   { id: 'deepseek-v4-pro',       name: 'DeepSeek-V4-Pro',        credits: 'x0.51', maxOutputTokens: 128000, vision: true },
   { id: 'step-5',                name: 'Step-5',                 credits: 'x0.33', maxOutputTokens: 64000,  vision: true },
   { id: 'mimo-v2.6-pro',         name: 'Xiaomi MiMo-V2.6-Pro',   credits: 'x0.13', maxOutputTokens: 128000, vision: true },
-  // --- other chat-capable account models ---
-  { id: 'fast-model',            name: 'WorkBuddy · 快速',       credits: 'x0.15', maxOutputTokens: 48000,  vision: true },
-  { id: 'balanced-model',        name: 'WorkBuddy · 均衡',       credits: 'x0.50', maxOutputTokens: 48000,  vision: true },
-  { id: 'deep-model',            name: 'WorkBuddy · 极致',       credits: 'x1.00', maxOutputTokens: 48000,  vision: true },
-  { id: 'hy4-preview-x',         name: 'Hy4 Preview',            credits: 'x0.29', maxOutputTokens: 64000,  vision: true },
-  { id: 'glm-5.0',               name: 'GLM-5.0',                credits: 'x0.80', maxOutputTokens: 48000,  vision: false },
-  { id: 'glm-4.7',               name: 'GLM-4.7',                credits: 'x0.23', maxOutputTokens: 48000,  vision: false },
-  { id: 'glm-4.6',               name: 'GLM-4.6',                credits: 'x0.23', maxOutputTokens: 32000,  vision: false },
-  { id: 'glm-4.6v',              name: 'GLM-4.6V',               credits: 'x0.11', maxOutputTokens: 32000,  vision: true },
-  { id: 'minimax-m2.5',          name: 'MiniMax-M2.5',           credits: 'x0.18', maxOutputTokens: 48000,  vision: false },
-  { id: 'kimi-k2.5',             name: 'Kimi-K2.5',              credits: 'x0.45', maxOutputTokens: 32000,  vision: true },
-  { id: 'kimi-k2-thinking',      name: 'Kimi-K2-Thinking',       credits: 'x0.54', maxOutputTokens: 32000,  vision: false },
-  { id: 'deepseek-v4-flash',     name: 'DeepSeek-V4-Flash',      credits: 'x0.17', maxOutputTokens: 50000,  vision: true },
-  { id: 'deepseek-v3-2-volc',    name: 'DeepSeek-V3.2',          credits: 'x0.29', maxOutputTokens: 32000,  vision: false },
-  { id: 'hunyuan-2.0-thinking',  name: 'Hunyuan-2.0-Thinking',   credits: 'x0.04', maxOutputTokens: 24000,  vision: false },
-  { id: 'hunyuan-chat',          name: 'Hunyuan-Turbos',         credits: '',      maxOutputTokens: 8192,   vision: false },
 ]
 
 // Optional per-model image overrides (highest priority). Kept from earlier
@@ -143,11 +132,16 @@ function envIds(name) {
 // Catalogs keyed by region. CN starts with the offline snapshot; intl is
 // populated only when a live intl catalog is synced.
 const regionCatalogs = new Map([[REGION_CN, catalog]])
+// Models removed from the official whitelist stay here so saved sessions do
+// not break. They are never advertised in the selector (buildModels only
+// reads regionCatalogs).
+const retiredCatalogs = new Map([[REGION_CN, new Map()]])
 
 function entryOf(provider, id) {
   const region = regionForProvider(provider)
   if (!region) return undefined
   return (regionCatalogs.get(region) || []).find(entry => entry.id === id)
+    || (retiredCatalogs.get(region) || new Map()).get(id)
 }
 
 function visionOf(id, provider = providerId) {
@@ -187,54 +181,75 @@ function badgeFor(entry) {
   return undefined
 }
 
+function modelFromEntry(provider, entry) {
+  const account = providerName(provider)
+  const badge = badgeFor(entry)
+  const gateNote = entry.gated ? ` · ${entry.gateLabel || '需升级'} · 当前账号不可用` : ''
+  return {
+    provider,
+    id: entry.id,
+    name: entry.name,
+    description: entry.credits
+      ? `${account} · ${entry.credits}${gateNote}`
+      : `${account}${gateNote}`,
+    inputModalities: visionOf(entry.id, provider) ? ['text', 'image'] : ['text'],
+    ...(badge ? { badge } : {}),
+  }
+}
+
 function buildModels() {
   const out = []
   for (const [region, entries] of regionCatalogs) {
     const provider = providerForRegion(region)
-    const account = providerName(provider)
-    for (const entry of entries) {
-      const badge = badgeFor(entry)
-      const gateNote = entry.gated ? ` · ${entry.gateLabel || '需升级'} · 当前账号不可用` : ''
-      out.push({
-        provider,
-        id: entry.id,
-        name: entry.name,
-        description: entry.credits
-          ? `${account} · ${entry.credits}${gateNote}`
-          : `${account}${gateNote}`,
-        inputModalities: visionOf(entry.id, provider) ? ['text', 'image'] : ['text'],
-        ...(badge ? { badge } : {}),
-      })
-    }
+    for (const entry of entries) out.push(modelFromEntry(provider, entry))
   }
   return out
+}
+
+function extraFromEntry(region, provider, entry) {
+  return {
+    credits: entry.credits,
+    maxOutputTokens: entry.maxOutputTokens,
+    region,
+    provider,
+    gated: Boolean(entry.gated),
+    gateLabel: entry.gateLabel,
+  }
 }
 
 export let models = buildModels()
 let byRoute = new Map()
 let extras = new Map()
+let retiredByRoute = new Map()
+let retiredExtras = new Map()
 
 function rebuildIndexes() {
   byRoute = new Map(models.map(model => [routeKey(model.provider, model.id), model]))
   extras = new Map()
+  retiredByRoute = new Map()
+  retiredExtras = new Map()
   for (const [region, entries] of regionCatalogs) {
     const provider = providerForRegion(region)
     for (const entry of entries) {
-      extras.set(routeKey(provider, entry.id), {
-        credits: entry.credits,
-        maxOutputTokens: entry.maxOutputTokens,
-        region,
-        provider,
-        gated: Boolean(entry.gated),
-        gateLabel: entry.gateLabel,
-      })
+      extras.set(routeKey(provider, entry.id), extraFromEntry(region, provider, entry))
+    }
+  }
+  for (const [region, entries] of retiredCatalogs) {
+    const provider = providerForRegion(region)
+    for (const entry of entries.values()) {
+      const key = routeKey(provider, entry.id)
+      retiredByRoute.set(key, modelFromEntry(provider, entry))
+      retiredExtras.set(key, extraFromEntry(region, provider, entry))
     }
   }
 }
 rebuildIndexes()
 
 // Deprecated ids the gateway still accepts (e.g. step-5-preview -> step-5).
-const aliases = new Map([[routeKey(providerId, 'step-5-preview'), 'step-5']])
+const aliases = new Map([
+  [routeKey(providerId, 'step-5-preview'), 'step-5'],
+  [routeKey(providerId, 'hy4free'), 'hy4std'],
+])
 
 function routeOf(provider, id) {
   const ref = resolveModelRef(provider, id)
@@ -246,8 +261,11 @@ function lookupModel(provider, id) {
   if (!route) return undefined
   const key = routeKey(route.provider, route.id)
   if (byRoute.has(key)) return byRoute.get(key)
+  if (retiredByRoute.has(key)) return retiredByRoute.get(key)
   const target = aliases.get(key)
-  return target === undefined ? undefined : byRoute.get(routeKey(route.provider, target))
+  if (target === undefined) return undefined
+  return byRoute.get(routeKey(route.provider, target))
+    || retiredByRoute.get(routeKey(route.provider, target))
 }
 
 export function findModel(id, provider) {
@@ -270,8 +288,11 @@ export function modelExtra(id, provider) {
   if (!ref) return undefined
   const key = routeKey(ref.provider, ref.id)
   if (extras.has(key)) return extras.get(key)
+  if (retiredExtras.has(key)) return retiredExtras.get(key)
   const target = aliases.get(key)
-  return target === undefined ? undefined : extras.get(routeKey(ref.provider, target))
+  if (target === undefined) return undefined
+  return extras.get(routeKey(ref.provider, target))
+    || retiredExtras.get(routeKey(ref.provider, target))
 }
 
 /** Whether a model is gated (e.g. Pro Only) for the current account. */
@@ -297,28 +318,62 @@ function gateMap(carrier) {
   return map
 }
 
-// Apply live promotions (limited-time free, discounts) to the credit rate so
-// the badge reflects what the account is actually charged right now.
-function effectiveCredits(model, carrier) {
+function parseDay(value, endOfDay = false) {
+  if (!value) return NaN
+  const str = String(value)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    return Date.parse(`${str}T${endOfDay ? '23:59:59.999' : '00:00:00'}+08:00`)
+  }
+  return Date.parse(str)
+}
+
+function promoActive(promo, now) {
+  if (!promo || promo.enabled === false) return false
+  const from = parseDay(promo.schedule?.validFrom)
+  const until = parseDay(promo.schedule?.validUntil, true)
+  if (Number.isFinite(from) && now < from) return false
+  if (Number.isFinite(until) && now > until) return false
+  for (const matcher of (Array.isArray(promo.matchers) ? promo.matchers : [])) {
+    const range = matcher?.date_range
+    if (!range) continue
+    const start = parseDay(range.start)
+    const end = parseDay(range.end, true)
+    if (Number.isFinite(start) && now < start) return false
+    if (Number.isFinite(end) && now > end) return false
+  }
+  return true
+}
+
+function rateFromDiscount(discount) {
+  const raw = String(discount?.discountedCredits ?? '')
+  const match = /(?:x\s*([0-9.]+)|([0-9.]+)\s*x)/i.exec(raw)
+  if (match) {
+    const value = match[1] ?? match[2]
+    return Number(value) === 0 ? 'x0.00' : `x${value}`
+  }
+  if (Number(discount?.factor) === 0) return 'x0.00'
+  return ''
+}
+
+// Apply only currently active promotions (limited-time free, discounts) so the
+// badge reflects what the account is actually charged right now.
+function effectiveCredits(model, carrier, now = Date.now()) {
   let rate = cleanCredits(model.credits)
   for (const promo of (carrier?.modelPromotions || [])) {
-    if (!promo || promo.enabled === false || !Array.isArray(promo.modelIds)) continue
+    if (!promoActive(promo, now) || !Array.isArray(promo.modelIds)) continue
     if (!promo.modelIds.includes(model.id)) continue
-    const discounted = promo.discount?.discountedCredits
-    if (typeof discounted === 'string' && /x\s*[0-9.]+/i.test(discounted)) {
-      rate = cleanCredits(discounted)
-    } else if (Number(promo.discount?.factor) === 0) {
-      rate = 'x0.00'
-    }
+    const discounted = rateFromDiscount(promo.discount)
+    if (discounted) rate = discounted
   }
   return rate
 }
 
 /**
- * Merge a live gateway catalog (data.models[]) into one region's snapshot.
- * @param {Array} official - data.models[] (may carry modelTiers/modelPromotions)
+ * Replace one region's menu with the official `cli` agent whitelist.
+ * @param {Array} official - data.models[] carrying non-enumerable cliModels /
+ *   modelTiers / modelPromotions from fetchOfficialModels()
  * @param {string} region - 'cn' | 'intl'
- * Returns the number of models added. Malformed payloads throw so the caller
+ * Returns the net change in menu size. Malformed payloads throw so the caller
  * keeps the previous catalog.
  */
 export function applyOfficialModels(official, region = REGION_CN) {
@@ -326,23 +381,34 @@ export function applyOfficialModels(official, region = REGION_CN) {
   const chat = official.filter(isChatModel)
   if (!chat.length) throw new Error('官方模型清单中没有可用的聊天模型')
 
+  // `agents[name='cli'].models` is the exact picker whitelist in the official
+  // client. data.models[] alone includes retired models (e.g. hy4flash) that
+  // the gateway still knows but the UI no longer offers. When the whitelist
+  // is absent (older payloads / synthetic tests), use the full chat catalog —
+  // but never union with the offline snapshot, or retired models resurrect.
+  const whitelist = Array.isArray(official.cliModels) ? official.cliModels : null
+  const byId = new Map(chat.map(model => [model.id, model]))
+  const ordered = whitelist ? whitelist.map(id => byId.get(id)).filter(Boolean) : chat
+  if (!ordered.length) throw new Error('官方 cli 白名单中没有可用的聊天模型')
+
   const provider = providerForRegion(region)
   const gates = gateMap(official)
   const snapshot = new Map((regionCatalogs.get(region) || []).map(entry => [entry.id, entry]))
+  const retired = retiredCatalogs.get(region) || new Map()
   const merged = []
   const seen = new Set()
   const pendingAliases = new Map()
 
-  for (const model of chat) {
+  for (const model of ordered) {
     const id = model.id
     if (seen.has(id)) continue
     seen.add(id)
-    const known = snapshot.get(id)
+    const known = snapshot.get(id) || retired.get(id)
     const gate = gates.get(id)
     merged.push({
       id,
-      name: known?.name || officialName(id, model.name),
-      credits: effectiveCredits(model, official) || known?.credits || '',
+      name: officialName(id, model.name) || known?.name || id,
+      credits: effectiveCredits(model, official),
       maxOutputTokens: Number(model.maxOutputTokens) > 0
         ? Math.floor(Number(model.maxOutputTokens))
         : (known?.maxOutputTokens || 32768),
@@ -354,11 +420,15 @@ export function applyOfficialModels(official, region = REGION_CN) {
     }
   }
 
-  // Keep offline-only ids from this region so in-flight sessions stay valid.
+  // Retire models no longer on the official whitelist: keep them for saved
+  // session resolution, remove them from the selector.
   for (const entry of (regionCatalogs.get(region) || [])) {
-    if (!seen.has(entry.id)) merged.push(entry)
-    seen.add(entry.id)
+    if (!seen.has(entry.id)) retired.set(entry.id, entry)
   }
+  for (const id of [...retired.keys()]) {
+    if (seen.has(id)) retired.delete(id)
+  }
+  retiredCatalogs.set(region, retired)
 
   for (const [alias, target] of pendingAliases) {
     const key = routeKey(provider, alias)

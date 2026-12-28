@@ -447,9 +447,17 @@ export class WorkbuddyClient {
       throw new WorkbuddyError('官方模型清单响应格式不正确或为空。', 'INVALID_RESPONSE')
     }
     // Carrier metadata as non-enumerable props so array consumers are unaffected.
+    // `agents[name='cli'].models` is the exact whitelist the official client
+    // renders in its model picker; data.models[] is the full account catalog
+    // and still contains retired models the UI no longer offers. Using the
+    // whitelist keeps DSH's menu identical to WorkBuddy's.
     // modelTiers marks gated models (e.g. paywall / Pro Only); modelPromotions
     // carries live discounts. models.js turns these into selector badges.
+    const cliAgent = Array.isArray(body?.data?.agents)
+      ? body.data.agents.find(agent => agent?.name === 'cli')
+      : undefined
     Object.defineProperties(list, {
+      cliModels: { value: Array.isArray(cliAgent?.models) ? cliAgent.models : [] },
       modelTiers: { value: Array.isArray(body?.data?.modelTiers) ? body.data.modelTiers : [] },
       modelPromotions: { value: Array.isArray(body?.data?.modelPromotions) ? body.data.modelPromotions : [] },
     })

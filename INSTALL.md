@@ -111,7 +111,7 @@ node "$PLUGIN_DIR/scripts/import-vault.mjs /path/to/vault.json"
 | `WORKBUDDY_DSH_BASE_URL` | 覆盖网关地址（默认 `https://www.workbuddy.cn`） |
 | `WORKBUDDY_DSH_MAX_PROMPT_BYTES` | 上下文压缩字节预算，默认 2 MiB；`0` = 关闭本地压缩 |
 | `WORKBUDDY_DSH_NO_SUMMARY` | 设 `1` 关闭语义摘要，只用规则摘要 |
-| `WORKBUDDY_DSH_SUMMARY_MODEL` | 语义摘要模型，默认免费的 `hy4flash-free` |
+| `WORKBUDDY_DSH_SUMMARY_MODEL` | 语义摘要模型，默认限时免费的 `hy4.1-flash` |
 
 完整列表见 [README.md](./README.md#配置)。
 
@@ -121,7 +121,7 @@ node "$PLUGIN_DIR/scripts/import-vault.mjs /path/to/vault.json"
 
 插件在 DSH **启动时**加载，安装或升级后必须完全退出再打开（`Cmd+Q` / 退出托盘图标），不是关窗口。
 
-重启后模型菜单会出现 **WorkBuddy** 分组（内置 33 个聊天模型，并会自动同步上游新模型，例如「WorkBuddy · 极致」「Hy4 Flash · 免费」）。建议先用免费模型试通，再换付费模型。
+重启后模型菜单会出现 **WorkBuddy** 分组（内置 21 个模型，并会自动按官方 `cli` 白名单同步上下架与消费倍率，例如「Hy4」「Hy4.1 flash」）。建议先用限时免费模型 `hy4.1-flash` 试通，再换付费模型。
 
 ---
 
@@ -164,7 +164,7 @@ dsh plugin --profile desktop remove dsh-workbuddy-model
 | 报「找不到凭证库」 | 没做第 3 步，运行 `node scripts/login.mjs` |
 | 报「请求被拦截」/ `code 11128` | 网关拒绝部分 `role:'system'` 的 agent 提示词。本插件不发送 `system` 角色，出现这个说明装的是旧版，升级并重启 |
 | 报「登录态已失效」 | token 过期且刷新失败，重新运行 `login.mjs` |
-| 报积分不足 / 限流 | 换免费模型 `hy4flash-free`，或在账户页确认余额 |
+| 报积分不足 / 限流 | 换限时免费模型 `hy4.1-flash`，或在账户页确认余额 |
 | 工具调用不触发 | 确认模型支持工具；自检脚本用 `required` 强制触发做回归。可用 `WORKBUDDY_DSH_TOOL_CHOICE=required` 调试 |
 | 报 `code 11115` / 内容过长 | 已触及模型约 10 万 token 上限；插件会自动再压一次重试，仍失败请新开会话 |
 | 长会话感觉「忘了」早期细节 | 插件折叠了较早的工具输出；这是体积压缩的正常行为，需要细节时让模型重新调用工具读取 |
