@@ -2,6 +2,11 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。
 
+## 0.3.6 (2026-12-29)
+
+- **同显示名模型去重**：官方 `cli` 白名单会同时包含免费与付费/区域路由（如 `hy4.1-flash` x0.00 与 `hy4.1-flash-paid` x0.03，均名为 `Hy4.1 flash`；国际版 `deepseek-v4.1-flash` 与 `deepseek-v4.1-flash-sg` 同理）。菜单按显示名只保留一项，优先生效促销/免费路由；其他路由 ID 仍可解析，不影响旧会话。
+- 自检新增用例 0d 覆盖重名去重与付费路由兼容。
+
 ## 0.3.5 (2026-12-28)
 
 - 修复 0.3.4 引入的 `regionForProvider is not defined`：补回 `index.js` 中遗漏的导入，解决 WorkBuddy / WorkBuddy AI 两个 provider 加载失败。

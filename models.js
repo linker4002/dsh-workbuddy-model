@@ -132,9 +132,10 @@ function envIds(name) {
 // Catalogs keyed by region. CN starts with the offline snapshot; intl is
 // populated only when a live intl catalog is synced.
 const regionCatalogs = new Map([[REGION_CN, catalog]])
-// Models removed from the official whitelist stay here so saved sessions do
-// not break. They are never advertised in the selector (buildModels only
-// reads regionCatalogs).
+// Models removed from the official whitelist, plus duplicate-name variants of
+// a displayed model (e.g. `hy4.1-flash-paid` alongside `hy4.1-flash`), stay
+// here so saved sessions and explicit ids still resolve. They are never
+// advertised in the selector (buildModels only reads regionCatalogs).
 const retiredCatalogs = new Map([[REGION_CN, new Map()]])
 
 function entryOf(provider, id) {
@@ -201,9 +202,28 @@ function buildModels() {
   const out = []
   for (const [region, entries] of regionCatalogs) {
     const provider = providerForRegion(region)
-    for (const entry of entries) out.push(modelFromEntry(provider, entry))
+    // One selector entry per display name; official variants such as the
+    // free/paid routes of "Hy4.1 flash" share a name and must not duplicate.
+    const winnerByName = new Map()
+    for (const entry of entries) {
+      const current = winnerByName.get(entry.name)
+      if (!current || creditNumber(entry.credits) < creditNumber(current.credits)) {
+        winnerByName.set(entry.name, entry)
+      }
+    }
+    const shown = new Set()
+    for (const entry of entries) {
+      if (winnerByName.get(entry.name)?.id !== entry.id || shown.has(entry.name)) continue
+      shown.add(entry.name)
+      out.push(modelFromEntry(provider, entry))
+    }
   }
   return out
+}
+
+function creditNumber(credits) {
+  const match = /x\s*([0-9.]+)/i.exec(String(credits || ''))
+  return match ? Number(match[1]) : Number.POSITIVE_INFINITY
 }
 
 function extraFromEntry(region, provider, entry) {
@@ -231,7 +251,11 @@ function rebuildIndexes() {
   for (const [region, entries] of regionCatalogs) {
     const provider = providerForRegion(region)
     for (const entry of entries) {
-      extras.set(routeKey(provider, entry.id), extraFromEntry(region, provider, entry))
+      const key = routeKey(provider, entry.id)
+      extras.set(key, extraFromEntry(region, provider, entry))
+      if (!byRoute.has(key)) {
+        retiredByRoute.set(key, modelFromEntry(provider, entry))
+      }
     }
   }
   for (const [region, entries] of retiredCatalogs) {
@@ -395,7 +419,31 @@ export function applyOfficialModels(official, region = REGION_CN) {
   const gates = gateMap(official)
   const snapshot = new Map((regionCatalogs.get(region) || []).map(entry => [entry.id, entry]))
   const retired = retiredCatalogs.get(region) || new Map()
+  const promoted = new Set()
+  for (const promo of (official.modelPromotions || [])) {
+    if (promoActive(promo)) {
+      for (const id of (Array.isArray(promo.modelIds) ? promo.modelIds : [])) promoted.add(id)
+    }
+  }
+
+  // The official whitelist can contain multiple ids with the same display
+  // name for one model (e.g. `hy4.1-flash` x0.00 free-trial route and
+  // `hy4.1-flash-paid` x0.03 paid route, or regional `-sg` variants). The
+  // official picker shows a single entry per name; prefer the promoted /
+  // free route and keep the other ids resolvable in the background.
+  const winnerByName = new Map()
+  for (const model of ordered) {
+    const name = officialName(model.id, model.name)
+      || (snapshot.get(model.id) || retired.get(model.id))?.name
+      || model.id
+    const current = winnerByName.get(name)
+    if (!current || (promoted.has(model.id) && !promoted.has(current.id))) {
+      winnerByName.set(name, model)
+    }
+  }
+
   const merged = []
+  const hidden = new Map()
   const seen = new Set()
   const pendingAliases = new Map()
 
@@ -405,7 +453,7 @@ export function applyOfficialModels(official, region = REGION_CN) {
     seen.add(id)
     const known = snapshot.get(id) || retired.get(id)
     const gate = gates.get(id)
-    merged.push({
+    const entry = {
       id,
       name: officialName(id, model.name) || known?.name || id,
       credits: effectiveCredits(model, official),
@@ -414,7 +462,9 @@ export function applyOfficialModels(official, region = REGION_CN) {
         : (known?.maxOutputTokens || 32768),
       vision: model.supportsImages !== false && model.disabledMultimodal !== true,
       ...(gate ? { gated: gate.gated, gateLabel: gate.gateLabel } : {}),
-    })
+    }
+    if (winnerByName.get(entry.name)?.id === id) merged.push(entry)
+    else hidden.set(id, entry)
     for (const alias of (Array.isArray(model.aliases) ? model.aliases : [])) {
       if (typeof alias === 'string' && alias && alias !== id) pendingAliases.set(alias, id)
     }
@@ -428,6 +478,7 @@ export function applyOfficialModels(official, region = REGION_CN) {
   for (const id of [...retired.keys()]) {
     if (seen.has(id)) retired.delete(id)
   }
+  for (const [id, entry] of hidden) retired.set(id, entry)
   retiredCatalogs.set(region, retired)
 
   for (const [alias, target] of pendingAliases) {
@@ -435,7 +486,7 @@ export function applyOfficialModels(official, region = REGION_CN) {
     if (!seen.has(alias) && !aliases.has(key)) aliases.set(key, target)
   }
 
-  const before = (regionCatalogs.get(region) || []).length
+  const before = models.filter(model => model.provider === provider).length
   regionCatalogs.set(region, merged)
   models = buildModels()
   rebuildIndexes()

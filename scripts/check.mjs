@@ -47,7 +47,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 // models, image/video-only models and internal defaults must never reach the
 // selector, while deprecated aliases still resolve for saved sessions.
 const REQUIRED_IDS = [
-  'auto', 'hy4std', 'hy4.1-flash', 'hy4.1-flash-paid', 'minimax-m4',
+  'auto', 'hy4std', 'hy4.1-flash', 'minimax-m4',
   'qwen4-max', 'kimi-k3.2-flash', 'glm-5.4', 'step-5', 'mimo-v2.6-pro',
 ]
 const missing = REQUIRED_IDS.filter(id => !findModel(id, providerId))
@@ -61,7 +61,10 @@ for (const id of [
   if (findModel(id, providerId)) fail(`已下线/生图/视频/内部兜底模型不应出现在菜单：${id}`)
 }
 if (!findModel('step-5-preview', providerId)) fail('旧会话的 step-5-preview 别名未兼容。')
-else console.log('用例0 兼容性 : ✓ 已下线及生图/视频模型已排除 | 旧别名可用')
+else if (!findModel('hy4.1-flash-paid', providerId)
+  || models.some(m => m.provider === providerId && m.id === 'hy4.1-flash-paid')) {
+  fail('同显示名的付费路由应可解析但不出现在菜单。')
+} else console.log('用例0 兼容性 : ✓ 已下线及生图/视频模型已排除 | 旧别名与付费路由兼容')
 
 // Simulate the gateway publishing a brand-new model: it must appear with the
 // official name, credit multiplier, output cap and image capability.
@@ -110,9 +113,16 @@ try {
     if (!intlEntries.length || !dup) fail('国际版模型未纳入菜单（workbuddy-ai 厂商）。')
     else if (intlEntries.some(m => m.id.endsWith('@intl') || m.name.includes('国际版'))) {
       fail('国际版模型仍带旧 @intl / 国际版 后缀，厂商列应为裸模型 id。')
-    } else if (intlModels.cliModels?.length && intlEntries.length !== intlModels.cliModels.length) {
-      fail(`国际版菜单与官方 cli 白名单不一致：${intlEntries.length} vs ${intlModels.cliModels.length}`)
-    } else if (models.some(m => m.provider !== providerId && m.provider !== intlProviderId)) {
+    } else if (intlModels.cliModels?.length) {
+      const byId = new Map(intlModels.map(m => [m.id, m]))
+      const expected = new Set(intlModels.cliModels.map(id => byId.get(id)?.name || id)).size
+      if (intlEntries.length !== expected) {
+        fail(`国际版菜单与官方 cli 白名单去重后数量不一致：${intlEntries.length} vs ${expected}`)
+      } else if (new Set(intlEntries.map(m => m.name)).size !== intlEntries.length) {
+        fail('国际版菜单仍存在同显示名重复项。')
+      }
+    }
+    if (models.some(m => m.provider !== providerId && m.provider !== intlProviderId)) {
       fail('存在未知厂商的模型。')
     } else {
       console.log(`用例0b 国际版 : ✓ ${intlEntries.length} 个模型已同步到 workbuddy-ai 厂商`
@@ -171,6 +181,34 @@ try {
     fail('过期促销仍被应用。')
   } else {
     console.log('用例0c 白名单 : ✓ 已下线模型移出菜单且保留会话兼容 | 促销倍率与时段准确')
+  }
+
+  // Case 0d: official whitelist can contain a free and a paid route with the
+  // same display name (e.g. `hy4.1-flash` x0.00 + `hy4.1-flash-paid` x0.03).
+  // The selector must show one entry (the promoted/free one), while both ids
+  // stay resolvable for saved sessions.
+  const paired = [
+    { id: 'hy4std', name: 'Hy4', credits: 'x0.29 credits', supportsImages: true, supportsToolCall: true, maxOutputTokens: 64000 },
+    { id: 'hy4.1-flash', name: 'Hy4.1 flash', credits: 'x0.03', supportsImages: true, supportsToolCall: true, maxOutputTokens: 64000 },
+    { id: 'hy4.1-flash-paid', name: 'Hy4.1 flash', credits: 'x0.03', supportsImages: true, supportsToolCall: true, maxOutputTokens: 64000 },
+  ]
+  Object.defineProperties(paired, {
+    cliModels: { value: paired.map(m => m.id) },
+    modelPromotions: { value: [
+      { id: 'active-free', enabled: true, modelIds: ['hy4.1-flash'],
+        discount: { discountedCredits: '0x', factor: 0 }, schedule: { validFrom: past, validUntil: future } },
+    ] },
+    modelTiers: { value: [] },
+  })
+  applyOfficialModels(paired, REGION_CN)
+  const deduped = models.filter(m => m.provider === providerId)
+  const hy41 = deduped.filter(m => m.name === 'Hy4.1 flash')
+  if (hy41.length !== 1 || hy41[0].id !== 'hy4.1-flash' || hy41[0].badge?.text !== 'x0.00') {
+    fail('同显示名的免费/付费路由未去重或选错了免费路由。')
+  } else if (!findModel('hy4.1-flash-paid', providerId) || modelExtra('hy4.1-flash-paid', providerId)?.credits !== 'x0.03') {
+    fail('去重后付费路由 ID 无法解析，旧会话会失效。')
+  } else {
+    console.log('用例0d 重名去重: ✓ 同显示名只显示免费路由 | 付费路由仍可解析')
   }
 
   // Restore the live CN catalog so subsequent chat cases use real models.
